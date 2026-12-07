@@ -1,0 +1,90 @@
+# camera-mesh peer protocol (v1)
+
+Pure mesh: no server in the data path. Camera nodes (phones, tablets, laptops) are
+`mesh-common` browser pages. The Go program is one more **peer** in the same
+y-webrtc room. Everything rides on **Yjs awareness** (JSON, ephemeral), field `cam`.
+The Go peer never decodes the Yjs document, so it needs no Yjs implementation.
+
+## Room
+
+- y-webrtc room name: `<storagePrefix>:<roomId>` (what `mesh-common`'s `createRoomSync` builds).
+- `roomId` is a random 128-bit value (the capability: whoever has the link can join).
+- Signaling: y-webrtc JSON over WebSocket (`subscribe` / `publish` on topic = room name).
+  Default `wss://turn.0docker.com/ws`; override for local tests (`ws://localhost:4444`).
+- Join link (made by Go, scanned as QR or opened by hand):
+  `https://<pages-host>/<app>/#r=<roomId>&x=<url-encoded JSON>` (`useMeshLink` wire format).
+  `x` = `{"v":1,"name":"kitchen","checks":[<check>...]}`, so a device knows its name and
+  what to look for the moment it opens. No hub round trip needed.
+
+## Check (what a device is asked to look for)
+
+```json
+{ "id": "c1", "type": "person_presence",
+  "params": { "minConfidence": 0.5, "presentAfterMs": 600, "absentAfterMs": 5000 } }
+```
+
+| type              | meaning                                   | params (defaults)                                             |
+|-------------------|-------------------------------------------|----------------------------------------------------------------|
+| `person_presence` | a person is / is not in view              | `minConfidence` 0.5, `presentAfterMs` 600, `absentAfterMs` 5000 |
+| `person_count`    | number of people changed                  | `minConfidence` 0.5, `stableMs` 1000                            |
+| `motion`          | movement / stillness                      | `threshold` 0.02, `presentAfterMs` 300, `absentAfterMs` 5000    |
+| `object`          | a COCO label is / is not in view          | `label` (required), `minConfidence` 0.5, hold times as presence |
+
+Unknown types must be ignored by a device and reported in `unsupported`: the offending
+types (e.g. `["thermal"]`), or the literal `"invalid"` for a malformed entry (bad id, duplicate
+id, `object` without a label). Names are `[A-Za-z0-9_\- .]{1,32}`, check ids `[A-Za-z0-9_-]{1,32}`.
+
+## Device state (awareness field `cam`, set by every camera node)
+
+```json
+{ "v": 1, "role": "camera", "name": "kitchen",
+  "status": "running",
+  "caps": ["person_presence", "person_count", "motion", "object"],
+  "checks": [ <check>... ],
+  "unsupported": [],
+  "state": { "c1": { "present": true, "count": 1, "conf": 0.92, "since": 1733600000000 } },
+  "seq": 7,
+  "events": [ { "id": "k3f9-5", "t": 1733600001234, "check": "c1",
+                "type": "person_presence", "state": "present", "count": 1, "conf": 0.92 } ] }
+```
+
+- `status`: `idle` (page open, camera not yet allowed) | `loading` | `running` | `no_camera` |
+  `denied` | `error`. Only simulation reports `running` without a camera (the page says so).
+- `detail` (optional string): why the status is `denied`, `no_camera` or `error`.
+- `events`: the **last 16** events, oldest first. Edge-triggered only (state changes after
+  hold times), never per frame. `id` is `<instance>-<n>`, unique per page load, `n` rising,
+  so a consumer de-duplicates by `id` and loses nothing between awareness updates.
+- `event.type` equals the check type. `state` is `present`/`absent` for presence, motion and
+  object checks; for `person_count` it is `count` and `count` carries the number.
+- A `present` event's `count` is the number of detections at that moment; `absent` carries
+  `count: 0` and no `conf`. `motion` events carry no `count`; their `conf` is the fraction of
+  changed pixels. The first stable answer of each check is emitted too, as a baseline.
+- `t` is device wall-clock ms. A consumer should also stamp its own receive time.
+- Awareness is renewed by y-protocols every 15 s; a peer silent for 30 s is dropped. The Go
+  peer reports that as `device_offline` (and the first sighting as `device_online`).
+
+## Hub state (awareness field `cam`, set by the Go peer)
+
+```json
+{ "v": 1, "role": "hub", "name": "hub", "rev": 3,
+  "assign": { "kitchen": [ <check>... ], "porch": [ <check>... ] } }
+```
+
+A device whose `name` is a key of `assign` replaces its checks with that list whenever
+`rev` changes. This is how you re-point a device later without a new link. Once seen, an
+assignment wins over the checks in the link; an empty list is valid (the device runs nothing).
+
+## Go peer wire details (y-webrtc 10.3, verified against its source)
+
+- Signaling: `{"type":"subscribe","topics":[room]}`; announce =
+  `{"type":"publish","topic":room,"data":{"type":"announce","from":<peerId>}}`.
+  A peer that receives `announce` becomes the **initiator** and sends the offer.
+  Signal = `{"type":"signal","to","from","token","signal":{type:"offer"|"answer",sdp} | {candidate:{...}}}`.
+- Data channel messages are binary, lib0-framed: `varUint(type)`; 0 sync
+  (`varUint(0|1|2)` + `varUint8Array`), 1 awareness (`varUint8Array`), 3 query awareness.
+  The Go peer sends sync step 1 with an empty state vector and answers a step 1 with an
+  empty step 2 (`00 00`); incoming doc updates are ignored.
+- Awareness update: `varUint(n)`, then per client `varUint(clientID) varUint(clock) varString(json)`;
+  json `null` means removed. Local state must be re-sent every 15 s with `clock+1`.
+- Signaling is plain (no room password) in v1. Encryption with a room password
+  (PBKDF2-SHA256 100k, AES-GCM) is a follow-up.
