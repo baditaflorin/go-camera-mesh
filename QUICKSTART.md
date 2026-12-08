@@ -80,7 +80,35 @@ Add more things to look for, or more devices, any time:
 Checks: `person_presence`, `person_count`, `motion`, `object:label=<name>` (any of 80 everyday objects such as
 `cat`, `dog`, `cup`, `laptop`, `bicycle`).
 
-## 5. Use the events
+## 5. Zones, entries and lights (needs camhub v0.2.0 or newer)
+
+Check with `./camhub version`; to update, run the download command from step 1 again.
+
+Beyond "is someone there", a phone can tell you **where**, **who came in or out**, and **whether the lights are on**.
+Easiest is to draw them on the phone itself. When the camera runs, tap **Show preview** (it stays on the phone, the
+video is never sent anywhere), then:
+
+- **Add zone**: drag a rectangle on the picture, for example around a doorway or the sofa.
+  The terminal then says `zone "door" occupied (1)` and `zone "door" empty`.
+- **Add line**: drag a line across a doorway. People crossing it are counted: `IN through line "door" (2 inside)`
+  and `OUT through ...`. An arrow shows which direction counts as IN; flip it if it is backwards.
+- **Add lights check**: reports `lights ON (brightness 55%)` / `lights OFF (...)`. The preview shows the live
+  brightness; phone cameras adjust exposure by themselves, so check it in your room and, if needed, set the
+  thresholds with `./camhub invite -name phone -check lights:onAbove=0.4,offBelow=0.2`.
+
+You can also set them from the laptop (positions are fractions of the picture, 0 to 1 from the top left):
+
+```bash
+./camhub up -check 'zone:name=door,x=0.6,y=0.2,w=0.3,h=0.7' -check 'line:name=door,x1=0.5,y1=0,x2=0.5,y2=1' -check lights
+```
+
+Good to know:
+- The point that counts is where a person *stands* (the bottom middle of their box), so put zones at floor level.
+- The in/out number counts crossings, so it can drift (someone turning back on the line, two people close together,
+  or fast movers who are missed). Treat it as a hint, not a head count.
+- Drawing with a finger is built but so far tested with a mouse only; tell me if the touch handling misbehaves.
+
+## 6. Use the events
 
 ```bash
 ./camhub up -webhook http://homeassistant.local:8123/api/webhook/<id> -only person_presence:present

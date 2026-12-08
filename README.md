@@ -28,7 +28,9 @@ camhub watch                    # the same events as JSON lines, for scripts
 
 The room is remembered between runs (`up -new` starts a fresh one), so links you already scanned keep working.
 
-A check is `person_presence`, `person_count`, `motion` or `object:label=<COCO label>`, with
+A check is `person_presence`, `person_count`, `motion`, `object:label=<COCO label>`, `lights`,
+`zone:name=..,x=..,y=..,w=..,h=..` or `line:name=..,x1=..,y1=..,x2=..,y2=..` (counts people in and out; see
+QUICKSTART.md, section 5), with
 optional parameters: `person_presence:minConfidence=0.6,absentAfterMs=8000`. Long links make
 dense QR codes: embed few checks in the link and re-point devices later with `/assign`.
 

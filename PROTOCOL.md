@@ -48,8 +48,9 @@ is the **bottom centre of its box** (where the thing stands).
 - **`line_crossing`**: a directed line from `(x1,y1)` to `(x2,y2)` with a `name`. Each tracked
   detection that crosses it produces one event: `in` when its reference point goes from the
   negative to the positive side of `side(p) = (x2-x1)*(py-y1) - (y2-y1)*(px-x1)`, `out` for the
-  reverse (`invert: true` swaps them). `count` is the running number inside (in minus out, never
-  below 0) since the device started; it is a count of crossings, not ground truth, so it can drift.
+  reverse (`invert: true` swaps them). `count` is the running number inside: +1 for each `in`, -1
+  for each `out`, never below 0 (an `out` while it is 0 leaves it at 0), counted since the device
+  started. It is a count of crossings, not ground truth, so it can drift.
   Crossings need a detection rate of a few frames per second; a person who moves across faster
   than that is missed.
 - **`lights`**: the mean brightness of the frame, 0 (black) to 1 (white). `on` once it has been
@@ -90,7 +91,7 @@ id, `object` without a label). Names are `[A-Za-z0-9_\- .]{1,32}`, check ids `[A
 - `event.type` equals the check type. `state` is `present`/`absent` for presence, motion and
   object checks; for `person_count` it is `count` and `count` carries the number.
 - A `present` event's `count` is the number of detections at that moment; `absent` carries
-  `count: 0` and no `conf`. `motion` events carry no `count`; their `conf` is the fraction of
+  `count: 0` and a `conf` of 0 or none (consumers ignore it). `motion` events carry no `count`; their `conf` is the fraction of
   changed pixels. The first stable answer of each check is emitted too, as a baseline.
 - `t` is device wall-clock ms. A consumer should also stamp its own receive time.
 - Awareness is renewed by y-protocols every 15 s; a peer silent for 30 s is dropped. The Go
