@@ -16,7 +16,7 @@ the device, only small edge events do.
 
 | repo | what |
 |------|------|
-| [go-camera-mesh](https://github.com/baditaflorin/go-camera-mesh) (this one) | `camhub`: invite links, join the room, events, local API, webhooks; the wire format in [PROTOCOL.md](PROTOCOL.md) |
+| [go-camera-mesh](https://github.com/baditaflorin/go-camera-mesh) (this one) | `camhub`: invite links, join the room, events, local API, webhooks, run-a-command; the wire format in [PROTOCOL.md](PROTOCOL.md) |
 | [mesh-camera-node](https://github.com/baditaflorin/mesh-camera-node) | the browser page, live at https://baditaflorin.github.io/mesh-camera-node/ |
 | [mesh-common](https://github.com/baditaflorin/mesh-common) | the shared mesh primitives both build on (WebRTC over Yjs) |
 

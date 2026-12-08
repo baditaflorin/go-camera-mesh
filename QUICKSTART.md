@@ -110,12 +110,65 @@ Good to know:
 
 ## 6. Use the events
 
+`camhub` is the part that receives what the phones see, so it has to be running (on a laptop, or on
+something always on such as a spare computer or Raspberry Pi). It can hand events on in four ways. All of
+them take `-only TYPE[:STATE]` (repeatable) to pick which events, for example `-only person_presence:present`,
+`-only zone:present`, `-only line_crossing:in`, `-only lights:off`.
+
+**Run a command** (needs v0.3.0 or newer): the simplest way to make something happen.
+
+```bash
+./camhub up -exec './on-event.sh' -only person_presence:present
+```
+
+The command (run with `sh -c`) is started once per matching event, one at a time and in order, and gets the
+details as environment variables and as the JSON event on standard input:
+
+| variable | example | |
+|---|---|---|
+| `CAMHUB_DEVICE` | `phone` | the device name |
+| `CAMHUB_EVENT` | `person_presence:present` | check type and new state |
+| `CAMHUB_TYPE`, `CAMHUB_STATE` | `zone`, `dwell` | the two halves of the above |
+| `CAMHUB_LABEL` | `door` | name of the zone or line, or the object label |
+| `CAMHUB_COUNT` | `1` | people counted, or the running count inside for a line |
+| `CAMHUB_CONF` | `0.90` | confidence, 0 to 1 |
+| `CAMHUB_LEVEL`, `CAMHUB_MS` | `0.55`, `4003` | lights brightness; how long someone stayed in a zone |
+| `CAMHUB_TIME`, `CAMHUB_ID`, `CAMHUB_CHECK` | | when the hub got it (ms), event id, check id |
+
+A small example, `on-event.sh`:
+
+```bash
+#!/bin/sh
+case "$CAMHUB_EVENT" in
+  person_presence:present) curl -s -X POST http://homeassistant.local:8123/api/webhook/<id> ;;
+  lights:off)              echo "lights went off in $CAMHUB_DEVICE" ;;
+esac
+```
+
+Rules: always put the variables in double quotes; a command that takes longer than 30 seconds is stopped
+(`-exec-timeout 1m` changes that); its output appears in the terminal. Event data is only ever passed in
+variables and on stdin, never pasted into the command, and the text in the variables is cut down to letters,
+digits and `space _ - . :`. Remember that anyone who has the room link can make events happen, so a script
+that unlocks a door is a bad idea (see "Things to know").
+
+**Send to a URL (webhook)**: for Home Assistant, n8n, Node-RED and similar.
+
 ```bash
 ./camhub up -webhook http://homeassistant.local:8123/api/webhook/<id> -only person_presence:present
 ```
 
-POSTs a JSON event whenever a person appears. `camhub watch` prints the same events as JSON lines for
-scripts, and `-listen 127.0.0.1:8787` serves them at `GET /events` (see the README).
+POSTs one JSON event per matching event (device online/offline notices are always sent too, so ignore
+anything whose `type` is not `event`).
+
+**JSON lines for your own script**:
+
+```bash
+./camhub watch 2>/dev/null | jq -r 'select(.type=="event" and .event.state=="present") | .device + " saw something"'
+```
+
+**Local HTTP API**: `./camhub up -listen 127.0.0.1:8787`, then `curl -N localhost:8787/events` is a live
+stream (add `?device=phone&type=zone` to filter) and `curl localhost:8787/devices` shows who is online and
+their current state (see the README).
 
 ## If something doesn't work
 

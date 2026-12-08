@@ -92,7 +92,7 @@ Common options (up/invite):  -name NAME  -check SPEC (repeatable)  -sim  -new
   with optional parameters: "person_presence:minConfidence=0.6,absentAfterMs=8000".
   Zones and lines are easier to draw on the phone's preview than to type.
   -sim uses a simulated camera (no real camera needed); -new starts a new room.
-More (watch/up): -listen 127.0.0.1:8787 -token T  -webhook URL -only TYPE[:STATE]  -v
+More (watch/up): -listen 127.0.0.1:8787 -token T  -webhook URL  -exec 'COMMAND'  -only TYPE[:STATE]  -v
 
 The room is remembered between runs, so links you already scanned keep working.
 `)
@@ -183,8 +183,10 @@ func runWatch(args []string, up bool) error {
 	listen := fs.String("listen", "", "serve the local API on this address (e.g. 127.0.0.1:8787)")
 	token := fs.String("token", env("CAMHUB_TOKEN", ""), "bearer token for the API (required off loopback)")
 	webhook := fs.String("webhook", env("CAMHUB_WEBHOOK", ""), "POST every matching event as JSON to this URL")
+	execCmd := fs.String("exec", env("CAMHUB_EXEC", ""), "run this shell command for every matching event (details in CAMHUB_* variables and JSON on stdin)")
+	execTimeout := fs.Duration("exec-timeout", 30*time.Second, "stop an -exec command that runs longer than this")
 	var only multi
-	fs.Var(&only, "only", "webhook filter TYPE or TYPE:STATE, e.g. person_presence:present (repeatable)")
+	fs.Var(&only, "only", "filter for -webhook and -exec: TYPE or TYPE:STATE, e.g. person_presence:present (repeatable)")
 	verbose := fs.Bool("v", false, "debug logging")
 	pretty := fs.Bool("pretty", up, "print readable lines instead of JSON")
 	// extras for `up`
@@ -234,6 +236,12 @@ func runWatch(args []string, up bool) error {
 	var wh *webhookSink
 	if *webhook != "" {
 		if wh, err = newWebhook(*webhook, only, log); err != nil {
+			return err
+		}
+	}
+	var ex *execSink
+	if *execCmd != "" {
+		if ex, err = newExecSink(*execCmd, *execTimeout, only, log); err != nil {
 			return err
 		}
 	}
@@ -329,6 +337,9 @@ func runWatch(args []string, up bool) error {
 	if wh != nil {
 		wh.start(ctx, bus)
 	}
+	if ex != nil {
+		ex.start(ctx, bus)
+	}
 
 	go func() {
 		for {
@@ -397,7 +408,7 @@ func originOf(u string) string {
 // webhookSink posts matching events to a URL, one at a time, in order.
 type webhookSink struct {
 	url    string
-	only   []struct{ typ, state string }
+	filter eventFilter
 	client *http.Client
 	log    *slog.Logger
 }
@@ -406,32 +417,21 @@ func newWebhook(url string, only []string, log *slog.Logger) (*webhookSink, erro
 	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 		return nil, errors.New("-webhook must be an http(s) URL")
 	}
-	w := &webhookSink{url: url, client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse // never follow a redirect with event data
-	}}, log: log}
-	for _, o := range only {
-		typ, state, _ := strings.Cut(o, ":")
-		if !protocol.ValidType(typ) {
-			return nil, fmt.Errorf("-only %q: unknown type", o)
-		}
-		w.only = append(w.only, struct{ typ, state string }{typ, state})
+	f, err := newEventFilter(only)
+	if err != nil {
+		return nil, err
 	}
-	return w, nil
+	return &webhookSink{url: url, filter: f, log: log, client: &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse // never follow a redirect with event data
+	}}}, nil
 }
 
+// matches: camera events pass the -only filter; device online/offline notices always pass.
 func (w *webhookSink) matches(e hub.Envelope) bool {
-	if e.Type != hub.TypeEvent {
-		return e.Type == hub.TypeDeviceOnline || e.Type == hub.TypeDeviceOffline
+	if e.Type == hub.TypeEvent {
+		return w.filter.matchEvent(e)
 	}
-	if len(w.only) == 0 {
-		return true
-	}
-	for _, o := range w.only {
-		if e.Event.Type == o.typ && (o.state == "" || e.Event.State == o.state) {
-			return true
-		}
-	}
-	return false
+	return e.Type == hub.TypeDeviceOnline || e.Type == hub.TypeDeviceOffline
 }
 
 func (w *webhookSink) start(ctx context.Context, bus *hub.Bus) {
