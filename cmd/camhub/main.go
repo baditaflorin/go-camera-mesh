@@ -35,6 +35,7 @@ import (
 	"github.com/baditaflorin/go-camera-mesh/internal/hub"
 	"github.com/baditaflorin/go-camera-mesh/internal/mesh"
 	"github.com/baditaflorin/go-camera-mesh/internal/protocol"
+	"github.com/baditaflorin/go-camera-mesh/internal/secure"
 )
 
 // Defaults match mesh-common's createMeshConfig so Go and browsers meet in the same place.
@@ -112,7 +113,7 @@ func pageWithSim(page string) string {
 }
 
 // inviteLink builds the join link for one device.
-func inviteLink(page, roomID, name string, checkSpecs []string, sim bool) (string, error) {
+func inviteLink(page, roomID, name, password string, checkSpecs []string, sim bool) (string, error) {
 	// With no checks the link carries only the room and name (a short link makes a small,
 	// easy-to-scan QR code); the camera page then runs its default, person presence.
 	cs, err := api.ParseChecks(checkSpecs)
@@ -122,7 +123,7 @@ func inviteLink(page, roomID, name string, checkSpecs []string, sim bool) (strin
 	if sim {
 		page = pageWithSim(page)
 	}
-	return protocol.MakeLink(page, roomID, name, cs)
+	return protocol.MakeLink(page, roomID, name, password, cs)
 }
 
 func printInvite(w io.Writer, link string, qr bool) error {
@@ -145,6 +146,7 @@ func cmdInvite(args []string) error {
 	page := fs.String("page", env("CAMHUB_PAGE", defaultPage), "camera node page URL")
 	sim := fs.Bool("sim", false, "use a simulated camera (no real camera needed)")
 	qr := fs.Bool("qr", true, "print a QR code")
+	password := fs.String("password", env("CAMHUB_PASSWORD", ""), "room password (optional, 8 to 64 characters); goes into the link")
 	var checks multi
 	fs.Var(&checks, "check", "check spec (repeatable; default: the page watches for people)")
 	_ = fs.Parse(args)
@@ -153,7 +155,7 @@ func cmdInvite(args []string) error {
 	if err != nil {
 		return err
 	}
-	link, err := inviteLink(*page, id, *name, checks, *sim)
+	link, err := inviteLink(*page, id, *name, *password, checks, *sim)
 	if err != nil {
 		return err
 	}
@@ -187,6 +189,8 @@ func runWatch(args []string, up bool) error {
 	execTimeout := fs.Duration("exec-timeout", 30*time.Second, "stop an -exec command that runs longer than this")
 	var only multi
 	fs.Var(&only, "only", "filter for -webhook and -exec: TYPE or TYPE:STATE, e.g. person_presence:present (repeatable)")
+	password := fs.String("password", env("CAMHUB_PASSWORD", ""),
+		"room password (optional, 8 to 64 characters): everything on the mesh is encrypted with it and links carry it; prefer CAMHUB_PASSWORD so it stays out of the process list")
 	verbose := fs.Bool("v", false, "debug logging")
 	pretty := fs.Bool("pretty", up, "print readable lines instead of JSON")
 	// extras for `up`
@@ -239,6 +243,12 @@ func runWatch(args []string, up bool) error {
 			return err
 		}
 	}
+	var key *secure.Key
+	if *password != "" {
+		if key, err = secure.Derive(*password, roomID); err != nil {
+			return fmt.Errorf("-password: %w", err)
+		}
+	}
 	var ex *execSink
 	if *execCmd != "" {
 		if ex, err = newExecSink(*execCmd, *execTimeout, only, log); err != nil {
@@ -246,7 +256,7 @@ func runWatch(args []string, up bool) error {
 		}
 	}
 	if up {
-		link, err := inviteLink(*page, roomID, *name, checks, *sim)
+		link, err := inviteLink(*page, roomID, *name, *password, checks, *sim)
 		if err != nil {
 			return err
 		}
@@ -256,6 +266,9 @@ func runWatch(args []string, up bool) error {
 		fmt.Fprintf(os.Stderr, "\nOn your phone: scan this QR code with the camera app, or open the link below.\n\n")
 		if err := printInvite(os.Stderr, link, *qr); err != nil {
 			return err
+		}
+		if key != nil {
+			fmt.Fprintf(os.Stderr, "\nPassword protected: only this link (it contains the password) or a link from `camhub invite` with the same password can join.\n")
 		}
 		fmt.Fprintf(os.Stderr, "\nThen tap \"Start camera\" on the page and allow the camera.\n")
 		fmt.Fprintf(os.Stderr, "Another device:  camhub invite -name tablet        Stop: Ctrl-C\n\nWaiting for devices...\n\n")
@@ -283,7 +296,11 @@ func runWatch(args []string, up bool) error {
 	var stateMu sync.Mutex
 	hs := protocol.HubState{V: protocol.Version, Role: "hub", Name: "hub", Assign: map[string][]protocol.Check{}}
 	publish := func() error {
-		return p.SetLocalState(map[string]any{"__peerId": p.PeerID(), "cam": hs})
+		cam, err := key.SealCam(hs)
+		if err != nil {
+			return err
+		}
+		return p.SetLocalState(map[string]any{"__peerId": p.PeerID(), "cam": cam})
 	}
 	if err := publish(); err != nil {
 		return err
@@ -312,7 +329,7 @@ func runWatch(args []string, up bool) error {
 		if err != nil {
 			return err
 		}
-		srv := &http.Server{Handler: api.Handler(api.Hooks{Hub: h, Bus: bus, Room: roomID, PageURL: *page, Assign: assign, Token: *token}),
+		srv := &http.Server{Handler: api.Handler(api.Hooks{Hub: h, Bus: bus, Room: roomID, PageURL: *page, Assign: assign, Token: *token, Password: *password}),
 			ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = srv.Serve(ln) }()
 		go func() { <-ctx.Done(); _ = srv.Close() }()
@@ -342,11 +359,24 @@ func runWatch(args []string, up bool) error {
 	}
 
 	go func() {
+		warned := map[uint32]bool{} // peers already reported as unreadable
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case ch := <-p.Changes():
+				if !ch.Removed && len(ch.State) > 0 {
+					st, err := secure.OpenState(key, ch.State)
+					if err != nil {
+						// Dropped completely: an unreadable or unsigned state must not change anything.
+						if !warned[ch.ClientID] {
+							warned[ch.ClientID] = true
+							warnUnreadable(log, ch.ClientID, err)
+						}
+						continue
+					}
+					ch.State = st
+				}
 				for _, e := range h.Handle(ch) {
 					bus.Publish(e)
 				}
@@ -494,4 +524,14 @@ func isLoopback(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// warnUnreadable explains, once per peer, why its data is being ignored.
+func warnUnreadable(log *slog.Logger, clientID uint32, err error) {
+	switch {
+	case errors.Is(err, secure.ErrNeedPassword):
+		log.Warn("a peer uses a room password but camhub has none: start it with -password (or CAMHUB_PASSWORD)", "client", clientID)
+	default:
+		log.Warn("ignoring a peer whose data does not match the room password (wrong password, or an old link made without it)", "client", clientID)
+	}
 }

@@ -170,6 +170,27 @@ anything whose `type` is not `event`).
 stream (add `?device=phone&type=zone` to filter) and `curl localhost:8787/devices` shows who is online and
 their current state (see the README).
 
+## 7. Optional room password (needs camhub v0.4.0 or newer)
+
+By default anyone who has your link can join. A password adds a second lock: everything the devices and
+`camhub` send (names, events, assignments) is encrypted with it, and anything that doesn't carry it is ignored.
+
+```bash
+export CAMHUB_PASSWORD='something of 8 to 64 characters'
+./camhub up
+```
+
+`camhub up` and `camhub invite` put the password into the links and QR codes they make, so the phone needs
+nothing extra: open the link once and the phone remembers it. A phone that opens a link without the password
+(or with a wrong one) is ignored, and the terminal says `ignoring a peer whose data does not match the room password`.
+Without `CAMHUB_PASSWORD` nothing changes. (`-password` works too, but then the password shows in the process list.)
+
+Know the limits: the link now contains the password, so treat links like passwords still; the signaling server
+still sees that a room exists and who connects, just not what they say; there are no per-device keys and no
+rotation (to cut someone off, use `./camhub up -new` and a new password); and a short password can be guessed
+offline by someone who recorded the traffic, so use a long one. Older `camhub` versions and old pages can't
+join a room that has a password. Details: PROTOCOL.md, "Room password".
+
 ## If something doesn't work
 
 | what you see | what to do |
@@ -187,7 +208,7 @@ When reporting a problem, include the `./camhub up -v` output and what the phone
 ## Things to know
 
 - Anyone who has the link can join your room and report events, so treat links like passwords. Use `-new`
-  to cut off old links.
+  to cut off old links, or add a room password (section 7).
 - Video never leaves the phone; only small events do, through the shared signaling server
   `wss://turn.0docker.com/ws`.
 - The detection model is downloaded from Google's model storage the first time a page needs it.

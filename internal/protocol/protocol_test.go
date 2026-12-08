@@ -11,7 +11,7 @@ func TestMakeLinkRoundTripsThroughJS(t *testing.T) {
 	room, _ := NewRoomID()
 	checks := []Check{{ID: "c1", Type: TypePersonPresence, Params: map[string]any{"minConfidence": 0.6}},
 		{ID: "c2", Type: TypeObject, Params: map[string]any{"label": "cat"}}}
-	link, err := MakeLink("https://example.org/mesh-camera-node/", room, "front door", checks)
+	link, err := MakeLink("https://example.org/mesh-camera-node/", room, "front door", "", checks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,17 +41,17 @@ func TestMakeLinkRejectsBadInput(t *testing.T) {
 	room, _ := NewRoomID()
 	good := []Check{{ID: "c1", Type: TypeMotion}}
 	cases := map[string]func() error{
-		"fragment in base": func() error { _, e := MakeLink("https://x/#a", room, "k", good); return e },
-		"bad room":         func() error { _, e := MakeLink("https://x/", "../etc", "k", good); return e },
-		"bad name":         func() error { _, e := MakeLink("https://x/", room, "k<script>", good); return e },
-		"empty name":       func() error { _, e := MakeLink("https://x/", room, "", good); return e },
+		"fragment in base": func() error { _, e := MakeLink("https://x/#a", room, "k", "", good); return e },
+		"bad room":         func() error { _, e := MakeLink("https://x/", "../etc", "k", "", good); return e },
+		"bad name":         func() error { _, e := MakeLink("https://x/", room, "k<script>", "", good); return e },
+		"empty name":       func() error { _, e := MakeLink("https://x/", room, "", "", good); return e },
 		"bad type": func() error {
-			_, e := MakeLink("https://x/", room, "k", []Check{{ID: "c1", Type: "telepathy"}})
+			_, e := MakeLink("https://x/", room, "k", "", []Check{{ID: "c1", Type: "telepathy"}})
 			return e
 		},
-		"dup id": func() error { _, e := MakeLink("https://x/", room, "k", []Check{good[0], good[0]}); return e },
+		"dup id": func() error { _, e := MakeLink("https://x/", room, "k", "", []Check{good[0], good[0]}); return e },
 		"object w/o label": func() error {
-			_, e := MakeLink("https://x/", room, "k", []Check{{ID: "c1", Type: TypeObject}})
+			_, e := MakeLink("https://x/", room, "k", "", []Check{{ID: "c1", Type: TypeObject}})
 			return e
 		},
 	}
@@ -147,5 +147,30 @@ func TestParseDeviceSanitizesNewEventFields(t *testing.T) {
 	}
 	if d.Events[2].Ms == nil || *d.Events[2].Ms != 90000 {
 		t.Errorf("valid ms lost: %+v", d.Events[2])
+	}
+}
+
+func TestMakeLinkPassword(t *testing.T) {
+	room, _ := NewRoomID()
+	link, err := MakeLink("https://example.org/app/", room, "phone", "p&ss w=rd+1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, frag, _ := strings.Cut(link, "#")
+	if strings.Contains(frag, "+") || strings.Count(frag, "&") != 1 {
+		t.Fatalf("fragment not safely encoded: %s", frag)
+	}
+	vals, _ := url.ParseQuery(frag)
+	var x LinkExtra
+	if err := json.Unmarshal([]byte(vals.Get("x")), &x); err != nil || x.Password != "p&ss w=rd+1" {
+		t.Fatalf("x = %+v, %v", x, err)
+	}
+	// no password: the field is absent, so old links stay as short as before
+	plain, _ := MakeLink("https://example.org/app/", room, "phone", "", nil)
+	if strings.Contains(plain, "pw") {
+		t.Fatalf("link without a password mentions pw: %s", plain)
+	}
+	if _, err := MakeLink("https://example.org/app/", room, "phone", "short", nil); err == nil {
+		t.Fatal("short password accepted")
 	}
 }

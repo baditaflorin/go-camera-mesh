@@ -27,6 +27,8 @@ type Hooks struct {
 	// Assign publishes new checks for devices by name (hub awareness, rev+1).
 	Assign func(map[string][]protocol.Check) error
 	Token  string // bearer token; empty only when listening on loopback
+	// Password is the room password (empty: none); it goes into the links /invite makes.
+	Password string
 }
 
 // Handler returns the HTTP handler.
@@ -161,7 +163,7 @@ func (s *server) invite(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	link, err := protocol.MakeLink(s.PageURL, s.Room, q.Get("name"), checks)
+	link, err := protocol.MakeLink(s.PageURL, s.Room, q.Get("name"), s.Password, checks)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

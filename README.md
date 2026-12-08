@@ -38,7 +38,7 @@ dense QR codes: embed few checks in the link and re-point devices later with `/a
 `mesh-camera-node`), `-signaling` (default the same server mesh-common uses), `-turn`
 (credential URL, empty = STUN only), `-turn-origin` (the credential service answers browser origins only, so
 `camhub` sends an `Origin` header: by default the origin of `-page`, i.e. the deployed camera page), `-relay-only` (use only TURN relay candidates, to test the relay path; fails fast without TURN), `-listen host:port` + `-token` for the local API,
-`-webhook URL` or `-exec 'COMMAND'` (run per event with `CAMHUB_*` variables and the JSON on stdin; `-exec-timeout`)
+`-password` (or `CAMHUB_PASSWORD`; optional room password, see QUICKSTART.md section 7), `-webhook URL` or `-exec 'COMMAND'` (run per event with `CAMHUB_*` variables and the JSON on stdin; `-exec-timeout`)
 with `-only person_presence:present` filters. QUICKSTART.md section 6 lists the variables. Env: `CAMHUB_*`.
 
 ### Output
@@ -85,7 +85,6 @@ a browser.
 
 ## Not done yet
 
-- Room password (y-webrtc encrypts signaling with PBKDF2 + AES-GCM when one is set).
 - Per-device authentication: today anyone holding the room link can join and report events.
 - Rules beyond `-only` filters (debounce, schedules, "person in kitchen AND door open").
 - `go-common/server` wrapping (health, selftest, metrics) for fleet deployment.

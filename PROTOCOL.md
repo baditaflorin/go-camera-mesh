@@ -13,7 +13,8 @@ The Go peer never decodes the Yjs document, so it needs no Yjs implementation.
   Default `wss://turn.0docker.com/ws`; override for local tests (`ws://localhost:4444`).
 - Join link (made by Go, scanned as QR or opened by hand):
   `https://<pages-host>/<app>/#r=<roomId>&x=<url-encoded JSON>` (`useMeshLink` wire format).
-  `x` = `{"v":1,"name":"kitchen","checks":[<check>...]}`, so a device knows its name and
+  `x` = `{"v":1,"name":"kitchen","checks":[<check>...]}` (plus `"pw"` when the room has a password,
+  see "Room password"), so a device knows its name and
   what to look for the moment it opens. No hub round trip needed.
 
 ## Check (what a device is asked to look for)
@@ -120,5 +121,29 @@ assignment wins over the checks in the link; an empty list is valid (the device 
   empty step 2 (`00 00`); incoming doc updates are ignored.
 - Awareness update: `varUint(n)`, then per client `varUint(clientID) varUint(clock) varString(json)`;
   json `null` means removed. Local state must be re-sent every 15 s with `clock+1`.
-- Signaling is plain (no room password) in v1. Encryption with a room password
-  (PBKDF2-SHA256 100k, AES-GCM) is a follow-up.
+- Signaling is plain: y-webrtc's own room password is not used (the `mesh-common` room helper cannot
+  pass one). This protocol has its own optional password, below.
+
+## Room password (optional)
+
+Without a password nothing in this section applies, and links and messages are exactly as above.
+
+- **Password**: 8 to 64 characters, no control characters. It travels in the join link's `x` payload as
+  `pw` (inside the `#` fragment, which no server sees). A device keeps it in its own storage; a hub-made
+  link (`x` with `v: 1`) that has no `pw` clears it.
+- **Key**: AES-256-GCM key = PBKDF2-HMAC-SHA256(password as UTF-8, salt = UTF-8 `camera-mesh/v1/<roomId>`,
+  100000 iterations, 32 bytes).
+- **Sealed `cam`**: the awareness field `cam` is `{"v":1,"e":"<sealed>"}`. `<sealed>` is base64url without
+  padding of `iv || ciphertext || tag`: a fresh random 12-byte IV, the AES-GCM output, its 16-byte tag.
+  The plaintext is the usual `cam` JSON (device or hub state, above); the associated data is the UTF-8
+  `roomId`. Other awareness fields (`__peerId`) stay plain.
+- **Rules**: with a password a peer publishes only sealed `cam` and ignores every `cam` that is plain or
+  does not open; a refused state is dropped whole, so it cannot change anything. Without a password a
+  sealed `cam` is ignored (it cannot be read). A device publishes nothing until its key is ready.
+- **What it gives**: someone who only knows the room id (or sees the signaling traffic) cannot read
+  events, device names or assignments, and cannot make a device appear, report an event or re-point a
+  device. Both ends reject anything that does not carry the password.
+- **What it does not**: the signaling server still sees the room name and who connects; there are no
+  per-device keys and no rotation (use a new room and a new password to cut someone off); a peer that
+  recorded sealed states can replay them; and a short password can be guessed offline from a recorded
+  state, because PBKDF2 only slows that down.

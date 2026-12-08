@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/baditaflorin/go-camera-mesh/internal/secure"
 )
 
 // Version is the protocol version carried in every state.
@@ -351,14 +353,22 @@ type LinkExtra struct {
 	V      int     `json:"v"`
 	Name   string  `json:"name"`
 	Checks []Check `json:"checks,omitempty"`
+	// Password is the optional room password (PROTOCOL.md, "Room password"). It rides in the
+	// fragment, which no server sees, and the page keeps it in its own storage.
+	Password string `json:"pw,omitempty"`
 }
 
 // MakeLink builds the join link for one device: base is the page URL (no fragment).
 // The fragment follows mesh-common's useMeshLink wire format (#r=…&x=…), which never
 // reaches a server log.
-func MakeLink(base, roomID, name string, checks []Check) (string, error) {
+func MakeLink(base, roomID, name, password string, checks []Check) (string, error) {
 	if strings.ContainsAny(base, "#") {
 		return "", errors.New("base URL must not contain a fragment")
+	}
+	if password != "" {
+		if err := secure.ValidPassword(password); err != nil {
+			return "", err
+		}
 	}
 	if !ValidRoomID(roomID) {
 		return "", errors.New("invalid room id")
@@ -369,7 +379,7 @@ func MakeLink(base, roomID, name string, checks []Check) (string, error) {
 	if err := ValidateChecks(checks); err != nil {
 		return "", err
 	}
-	x, err := json.Marshal(LinkExtra{V: Version, Name: name, Checks: checks})
+	x, err := json.Marshal(LinkExtra{V: Version, Name: name, Checks: checks, Password: password})
 	if err != nil {
 		return "", err
 	}

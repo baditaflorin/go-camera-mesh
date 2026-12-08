@@ -66,14 +66,14 @@ func TestLoadRoomIgnoresGarbage(t *testing.T) {
 
 func TestInviteLinkDefaultsAndSim(t *testing.T) {
 	room := "0123456789abcdef0123456789abcdef"
-	link, err := inviteLink("https://example.org/app/", room, "phone", nil, false)
+	link, err := inviteLink("https://example.org/app/", room, "phone", "", nil, false)
 	if err != nil || strings.Contains(link, "checks") || strings.Contains(link, "sim=1") {
 		t.Fatalf("default link should carry no checks: %q %v", link, err)
 	}
 	if len(link) > 130 {
 		t.Fatalf("default link is too long for a small QR code (%d chars): %s", len(link), link)
 	}
-	sim, err := inviteLink("https://example.org/app/", room, "phone", []string{"motion"}, true)
+	sim, err := inviteLink("https://example.org/app/", room, "phone", "", []string{"motion"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestInviteLinkDefaultsAndSim(t *testing.T) {
 	if got := pageWithSim("http://x/app/?a=1"); got != "http://x/app/?a=1&sim=1" {
 		t.Fatalf("pageWithSim = %q", got)
 	}
-	if _, err := inviteLink("https://example.org/", room, "bad name!", nil, false); err == nil {
+	if _, err := inviteLink("https://example.org/", room, "bad name!", "", nil, false); err == nil {
 		t.Fatal("bad name accepted")
 	}
 }
