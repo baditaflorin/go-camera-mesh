@@ -86,8 +86,11 @@ func usage() {
   camhub version
 
 Common options (up/invite):  -name NAME  -check SPEC (repeatable)  -sim  -new
-  A check SPEC is "person_presence" (default), "motion", "person_count" or "object:label=cat",
+  A check SPEC is "person_presence" (default), "motion", "person_count", "object:label=cat",
+  "lights", "zone:name=door,x=0.6,y=0.2,w=0.3,h=0.7" (a rectangle, as fractions of the frame),
+  or "line:name=door,x1=0.5,y1=0,x2=0.5,y2=1" (counts people crossing it in and out),
   with optional parameters: "person_presence:minConfidence=0.6,absentAfterMs=8000".
+  Zones and lines are easier to draw on the phone's preview than to type.
   -sim uses a simulated camera (no real camera needed); -new starts a new room.
 More (watch/up): -listen 127.0.0.1:8787 -token T  -webhook URL -only TYPE[:STATE]  -v
 

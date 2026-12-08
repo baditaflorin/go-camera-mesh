@@ -29,6 +29,39 @@ The Go peer never decodes the Yjs document, so it needs no Yjs implementation.
 | `person_count`    | number of people changed                  | `minConfidence` 0.5, `stableMs` 1000                            |
 | `motion`          | movement / stillness                      | `threshold` 0.02, `presentAfterMs` 300, `absentAfterMs` 5000    |
 | `object`          | a COCO label is / is not in view          | `label` (required), `minConfidence` 0.5, hold times as presence |
+| `zone`            | something is / is not inside a named area | `name`, `x`,`y`,`w`,`h` (required), `label` `person`, `minConfidence` 0.5, `presentAfterMs` 600, `absentAfterMs` 5000, `dwellMs` (optional) |
+| `line_crossing`   | people crossing a line; running count inside | `name`, `x1`,`y1`,`x2`,`y2` (required), `label` `person`, `minConfidence` 0.5, `invert` false |
+| `lights`          | the room is lit / dark                    | `onAbove` 0.30, `offBelow` 0.18, `stableMs` 3000                |
+
+### Spatial and light checks (additive)
+
+All coordinates are **fractions of the camera frame**, 0 to 1, origin at the top left, y down,
+measured on the frame the camera sees (not the mirrored preview). A detection's reference point
+is the **bottom centre of its box** (where the thing stands).
+
+- **`zone`**: a rectangle `x,y,w,h` (all in 0..1, `w` and `h` above 0, `x+w` and `y+h` at most 1)
+  with a `name` (`[A-Za-z0-9 _-]{1,32}`). `present` once a matching detection's reference point has
+  been inside for `presentAfterMs`, `absent` once none has for `absentAfterMs`. `count` is how many
+  are inside. If `dwellMs` is set, one `dwell` event fires when something has stayed inside
+  continuously that long (`ms` carries the elapsed time); it fires again only after the zone has
+  been empty and re-entered.
+- **`line_crossing`**: a directed line from `(x1,y1)` to `(x2,y2)` with a `name`. Each tracked
+  detection that crosses it produces one event: `in` when its reference point goes from the
+  negative to the positive side of `side(p) = (x2-x1)*(py-y1) - (y2-y1)*(px-x1)`, `out` for the
+  reverse (`invert: true` swaps them). `count` is the running number inside (in minus out, never
+  below 0) since the device started; it is a count of crossings, not ground truth, so it can drift.
+  Crossings need a detection rate of a few frames per second; a person who moves across faster
+  than that is missed.
+- **`lights`**: the mean brightness of the frame, 0 (black) to 1 (white). `on` once it has been
+  at or above `onAbove` for `stableMs`, `off` once it has been at or below `offBelow` for
+  `stableMs` (the gap between the two is hysteresis). The event's `level` is the brightness.
+  Cameras adjust exposure automatically, so thresholds need tuning per camera and room; a device
+  shows the live level to help.
+
+Event fields added for these: `level` (0..1, `lights`), `ms` (duration, `dwell`). Event `state`
+values: `zone`: `present` | `absent` | `dwell`; `line_crossing`: `in` | `out`; `lights`: `on` | `off`.
+Device `state[<checkId>]` for these: `zone` as presence (`present`, `count`, `since`);
+`line_crossing` `{ "in": n, "out": n, "inside": n }`; `lights` `{ "on": bool, "level": n, "since": ms }`.
 
 Unknown types must be ignored by a device and reported in `unsupported`: the offending
 types (e.g. `["thermal"]`), or the literal `"invalid"` for a malformed entry (bad id, duplicate

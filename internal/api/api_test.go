@@ -144,3 +144,27 @@ func TestParseChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSpatialChecks(t *testing.T) {
+	cs, err := ParseChecks([]string{
+		"zone:name=door,x=0.6,y=0.2,w=0.3,h=0.7,dwellMs=60000",
+		"line:name=door,x1=0.5,y1=0,x2=0.5,y2=1,invert=true",
+		"entries:name=gate,x1=0,y1=0.5,x2=1,y2=0.5",
+		"lights",
+		"lights:onAbove=0.4,offBelow=0.2",
+	})
+	if err != nil || len(cs) != 5 {
+		t.Fatalf("%+v %v", cs, err)
+	}
+	if cs[0].Type != "zone" || cs[0].Params["name"] != "door" || cs[0].Params["dwellMs"] != float64(60000) {
+		t.Errorf("zone: %+v", cs[0])
+	}
+	if cs[1].Type != "line_crossing" || cs[1].Params["invert"] != true || cs[2].Type != "line_crossing" {
+		t.Errorf("line: %+v %+v", cs[1], cs[2])
+	}
+	for _, bad := range []string{"zone", "zone:name=d,x=2,y=0,w=1,h=1", "line:name=d,x1=0,y1=0,x2=0,y2=0", "lights:onAbove=0.1,offBelow=0.5"} {
+		if _, err := ParseChecks([]string{bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

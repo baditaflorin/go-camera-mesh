@@ -30,7 +30,7 @@ type Envelope struct {
 	Event    *protocol.Event            `json:"event,omitempty"`
 	Status   string                     `json:"status,omitempty"`
 	Detail   string                     `json:"detail,omitempty"` // why a camera is denied or failed
-	Label    string                     `json:"label,omitempty"`  // object label, for object events
+	Label    string                     `json:"label,omitempty"`  // object label, or the name of a zone or line
 	Checks   []protocol.Check           `json:"checks,omitempty"`
 	State    map[string]json.RawMessage `json:"state,omitempty"`
 }
@@ -122,8 +122,15 @@ func (h *Hub) Handle(ch yproto.Change) []Envelope {
 	}
 	labels := map[string]string{}
 	for _, c := range st.Checks {
-		if l, ok := c.Params["label"].(string); ok && c.Type == protocol.TypeObject {
-			labels[c.ID] = l
+		switch c.Type {
+		case protocol.TypeObject:
+			if l, ok := c.Params["label"].(string); ok {
+				labels[c.ID] = l
+			}
+		case protocol.TypeZone, protocol.TypeLineCrossing: // the label of a zone or line is its name
+			if n, ok := c.Params["name"].(string); ok {
+				labels[c.ID] = n
+			}
 		}
 	}
 	for i := range st.Events {

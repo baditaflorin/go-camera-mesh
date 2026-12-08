@@ -90,3 +90,62 @@ func TestParseDeviceRejectsOtherRolesAndVersions(t *testing.T) {
 		t.Fatalf("blank name = %+v %v", d, ok)
 	}
 }
+
+func TestSpatialAndLightChecksValidate(t *testing.T) {
+	zone := func(p map[string]any) Check { return Check{ID: "z1", Type: TypeZone, Params: p} }
+	line := func(p map[string]any) Check { return Check{ID: "l1", Type: TypeLineCrossing, Params: p} }
+	lights := func(p map[string]any) Check { return Check{ID: "k1", Type: TypeLights, Params: p} }
+	good := []Check{
+		zone(map[string]any{"name": "door", "x": 0.6, "y": 0.2, "w": 0.3, "h": 0.7}),
+		zone(map[string]any{"name": "all", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0, "dwellMs": 60000.0, "label": "dog"}),
+		line(map[string]any{"name": "door", "x1": 0.5, "y1": 0.0, "x2": 0.5, "y2": 1.0, "invert": true}),
+		lights(nil),
+		lights(map[string]any{"onAbove": 0.4, "offBelow": 0.2, "stableMs": 5000.0}),
+	}
+	for i, c := range good {
+		if err := c.Validate(); err != nil {
+			t.Errorf("good[%d] rejected: %v", i, err)
+		}
+	}
+	bad := map[string]Check{
+		"zone no name":      zone(map[string]any{"x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}),
+		"zone bad name":     zone(map[string]any{"name": "<b>", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2}),
+		"zone missing h":    zone(map[string]any{"name": "d", "x": 0.1, "y": 0.1, "w": 0.2}),
+		"zone w zero":       zone(map[string]any{"name": "d", "x": 0.1, "y": 0.1, "w": 0.0, "h": 0.2}),
+		"zone outside":      zone(map[string]any{"name": "d", "x": 0.8, "y": 0.1, "w": 0.4, "h": 0.2}),
+		"zone negative":     zone(map[string]any{"name": "d", "x": -0.1, "y": 0.1, "w": 0.2, "h": 0.2}),
+		"zone string num":   zone(map[string]any{"name": "d", "x": "0.1", "y": 0.1, "w": 0.2, "h": 0.2}),
+		"line same point":   line(map[string]any{"name": "d", "x1": 0.5, "y1": 0.5, "x2": 0.5, "y2": 0.5}),
+		"line out of range": line(map[string]any{"name": "d", "x1": 0.5, "y1": 0.0, "x2": 1.5, "y2": 1.0}),
+		"line no name":      line(map[string]any{"x1": 0.5, "y1": 0.0, "x2": 0.5, "y2": 1.0}),
+		"invert not bool":   line(map[string]any{"name": "d", "x1": 0.1, "y1": 0.0, "x2": 0.5, "y2": 1.0, "invert": "yes"}),
+		"lights inverted":   lights(map[string]any{"onAbove": 0.2, "offBelow": 0.4}),
+		"lights range":      lights(map[string]any{"onAbove": 2.0}),
+		"confidence range":  {ID: "p", Type: TypePersonPresence, Params: map[string]any{"minConfidence": 3.0}},
+		"hold negative":     {ID: "p", Type: TypePersonPresence, Params: map[string]any{"absentAfterMs": -5.0}},
+	}
+	for name, c := range bad {
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestParseDeviceSanitizesNewEventFields(t *testing.T) {
+	d, ok := ParseDevice(json.RawMessage(`{"cam":{"v":1,"role":"camera","name":"x","events":[` +
+		`{"id":"a-1","type":"lights","state":"on","level":7.5,"ms":-3},` +
+		`{"id":"a-2","type":"lights","state":"off","level":0.1},` +
+		`{"id":"a-3","type":"zone","state":"dwell","ms":90000}]}}`))
+	if !ok || len(d.Events) != 3 {
+		t.Fatalf("%+v %v", d, ok)
+	}
+	if d.Events[0].Level != nil || d.Events[0].Ms != nil {
+		t.Errorf("out-of-range fields kept: %+v", d.Events[0])
+	}
+	if d.Events[1].Level == nil || *d.Events[1].Level != 0.1 {
+		t.Errorf("valid level lost: %+v", d.Events[1])
+	}
+	if d.Events[2].Ms == nil || *d.Events[2].Ms != 90000 {
+		t.Errorf("valid ms lost: %+v", d.Events[2])
+	}
+}

@@ -153,7 +153,7 @@ func (s *server) assign(w http.ResponseWriter, r *http.Request) {
 }
 
 // invite makes a join link: /invite?name=kitchen&check=person_presence&check=motion
-// (a check is "type" or "type:key=value,key=value"). Add &qr (or &qr=png) for a QR code.
+// (a check is "type" or "type:key=value,key=value"; zone:name=door,x=0.6,y=0.2,w=0.3,h=0.7). Add &qr (or &qr=png) for a QR code.
 func (s *server) invite(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	checks, err := ParseChecks(q["check"])
@@ -181,6 +181,9 @@ func ParseChecks(specs []string) ([]protocol.Check, error) {
 	var out []protocol.Check
 	for i, spec := range specs {
 		typ, rest, _ := strings.Cut(spec, ":")
+		if typ == "line" || typ == "entries" { // shorthand for line_crossing
+			typ = protocol.TypeLineCrossing
+		}
 		c := protocol.Check{ID: fmt.Sprintf("c%d", i+1), Type: typ}
 		if rest != "" {
 			c.Params = map[string]any{}
@@ -201,6 +204,12 @@ func ParseChecks(specs []string) ([]protocol.Check, error) {
 }
 
 func parseValue(v string) any {
+	switch v {
+	case "true":
+		return true
+	case "false":
+		return false
+	}
 	var n float64
 	if _, err := fmt.Sscanf(v, "%g", &n); err == nil && fmt.Sprint(n) == v {
 		return n

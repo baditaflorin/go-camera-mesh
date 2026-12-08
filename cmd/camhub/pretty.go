@@ -38,9 +38,18 @@ func formatEnvelope(e hub.Envelope) string {
 }
 
 func checkName(c protocol.Check) string {
-	if c.Type == protocol.TypeObject {
+	switch c.Type {
+	case protocol.TypeObject:
 		if l, ok := c.Params["label"].(string); ok {
 			return "a " + l
+		}
+	case protocol.TypeZone:
+		if n, ok := c.Params["name"].(string); ok {
+			return `zone "` + n + `"`
+		}
+	case protocol.TypeLineCrossing:
+		if n, ok := c.Params["name"].(string); ok {
+			return `line "` + n + `"`
 		}
 	}
 	return strings.ReplaceAll(c.Type, "_", " ")
@@ -87,6 +96,27 @@ func describeEvent(e hub.Envelope) string {
 			return "MOTION"
 		}
 		return "motion stopped"
+	case protocol.TypeZone:
+		name := quoted(e.Label, "zone")
+		switch ev.State {
+		case "present":
+			return fmt.Sprintf("%s occupied (%d)", name, n)
+		case "dwell":
+			if ev.Ms != nil {
+				return fmt.Sprintf("someone has stayed in %s for %s", name, humanDuration(*ev.Ms))
+			}
+			return "someone is staying in " + name
+		}
+		return name + " empty"
+	case protocol.TypeLineCrossing:
+		dir := strings.ToUpper(ev.State)
+		return fmt.Sprintf("%s through %s (%d inside)", dir, quoted(e.Label, "line"), n)
+	case protocol.TypeLights:
+		level := ""
+		if ev.Level != nil {
+			level = fmt.Sprintf(" (brightness %d%%)", int(*ev.Level*100+0.5))
+		}
+		return "lights " + strings.ToUpper(ev.State) + level
 	case protocol.TypeObject:
 		l := e.Label
 		if l == "" {
@@ -105,4 +135,23 @@ func plural(n int, one, many string) string {
 		return "1 " + one
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+// quoted renders a zone or line name, or a generic word when it is unknown.
+func quoted(name, fallback string) string {
+	if name == "" {
+		return fallback
+	}
+	return fallback + ` "` + name + `"`
+}
+
+func humanDuration(ms int64) string {
+	switch d := time.Duration(ms) * time.Millisecond; {
+	case d < time.Minute:
+		return fmt.Sprintf("%d s", int(d.Seconds()+0.5))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min", int(d.Minutes()+0.5))
+	default:
+		return fmt.Sprintf("%.1f h", d.Hours())
+	}
 }

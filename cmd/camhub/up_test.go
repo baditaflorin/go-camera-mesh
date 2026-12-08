@@ -125,3 +125,35 @@ func TestFormatEnvelope(t *testing.T) {
 		t.Error("unknown envelope type produced output")
 	}
 }
+
+func TestFormatSpatialAndLightEvents(t *testing.T) {
+	at := time.Date(2026, 12, 8, 15, 4, 5, 0, time.Local).UnixMilli()
+	ms := int64(300000)
+	lvl := 0.412
+	mk := func(typ, state string, count *int, label string) hub.Envelope {
+		return hub.Envelope{Type: hub.TypeEvent, T: at, Device: "hall", Label: label,
+			Event: &protocol.Event{ID: "x", Type: typ, State: state, Count: count}}
+	}
+	cases := []struct {
+		e    hub.Envelope
+		want string
+	}{
+		{mk("zone", "present", intp(2), "door"), `15:04:05  hall: zone "door" occupied (2)`},
+		{mk("zone", "absent", intp(0), "door"), `15:04:05  hall: zone "door" empty`},
+		{func() hub.Envelope { e := mk("zone", "dwell", intp(1), "door"); e.Event.Ms = &ms; return e }(),
+			`15:04:05  hall: someone has stayed in zone "door" for 5 min`},
+		{mk("line_crossing", "in", intp(3), "gate"), `15:04:05  hall: IN through line "gate" (3 inside)`},
+		{mk("line_crossing", "out", intp(2), ""), `15:04:05  hall: OUT through line (2 inside)`},
+		{func() hub.Envelope { e := mk("lights", "on", nil, ""); e.Event.Level = &lvl; return e }(),
+			`15:04:05  hall: lights ON (brightness 41%)`},
+		{mk("lights", "off", nil, ""), `15:04:05  hall: lights OFF`},
+	}
+	for _, c := range cases {
+		if got := formatEnvelope(c.e); got != c.want {
+			t.Errorf("got  %q\nwant %q", got, c.want)
+		}
+	}
+	if humanDuration(45000) != "45 s" || humanDuration(5400000) != "1.5 h" {
+		t.Errorf("humanDuration: %s %s", humanDuration(45000), humanDuration(5400000))
+	}
+}

@@ -165,3 +165,23 @@ func TestStatusDetailAndObjectLabel(t *testing.T) {
 		t.Fatalf("object event label: %+v", out)
 	}
 }
+
+func TestZoneAndLineLabelsAreNames(t *testing.T) {
+	h := New()
+	st := json.RawMessage(`{"cam":{"v":1,"role":"camera","name":"hall","status":"running",` +
+		`"checks":[{"id":"z1","type":"zone","params":{"name":"door","x":0.1,"y":0.1,"w":0.5,"h":0.5}},` +
+		`{"id":"l1","type":"line_crossing","params":{"name":"gate","x1":0,"y1":0.5,"x2":1,"y2":0.5}}],` +
+		`"events":[{"id":"e-1","t":1,"check":"z1","type":"zone","state":"present","count":1},` +
+		`{"id":"e-2","t":1,"check":"l1","type":"line_crossing","state":"in","count":2}]}}`)
+	h.Handle(yproto.Change{ClientID: 8, State: json.RawMessage(`{"cam":{"v":1,"role":"camera","name":"hall","status":"running"}}`)})
+	out := h.Handle(yproto.Change{ClientID: 8, State: st})
+	labels := map[string]string{}
+	for _, e := range out {
+		if e.Type == TypeEvent {
+			labels[e.Event.Check] = e.Label
+		}
+	}
+	if labels["z1"] != "door" || labels["l1"] != "gate" {
+		t.Fatalf("labels = %v", labels)
+	}
+}
