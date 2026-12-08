@@ -26,7 +26,7 @@ type Config struct {
 	Room         string // full y-webrtc room name, "<storagePrefix>:<roomId>"
 	ICEServers   []webrtc.ICEServer
 	RelayOnly    bool // use only TURN relay candidates (needs a TURN server in ICEServers); for testing the relay path
-	MaxConns     int // default 20 (y-webrtc uses 20-35)
+	MaxConns     int  // default 20 (y-webrtc uses 20-35)
 	Log          *slog.Logger
 }
 

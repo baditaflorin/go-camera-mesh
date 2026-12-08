@@ -7,29 +7,35 @@ room: camera nodes (phones, tablets, laptops running the `mesh-camera-node` page
 link, detect things in the browser, and report edge events. This program mints the join
 links and receives the events. No server is in the data path; video never leaves the device.
 
+**First time? Follow [QUICKSTART.md](QUICKSTART.md)**: install, then test with your laptop and phone.
+
 Wire format: [PROTOCOL.md](PROTOCOL.md).
+
+## Install
+
+Download a binary from the [latest release](https://github.com/baditaflorin/go-camera-mesh/releases/latest)
+(`camhub-darwin-arm64`, `-darwin-amd64`, `-linux-amd64`, `-linux-arm64`), or
+`go install github.com/baditaflorin/go-camera-mesh/cmd/camhub@latest`.
 
 ## Use
 
 ```bash
-# 1. a new room and a join link + QR for the first device
-camhub invite -name kitchen -check person_presence
-
-# 2. join the room as a peer and print events (one JSON object per line)
-camhub watch -room <id>
-
-# add another device later: same room, another link
-camhub invite -room <id> -name porch -check motion -check object:label=cat
+camhub up                       # shows a QR code for your phone, then prints what it sees
+camhub up -sim                  # same with a simulated camera: no real camera needed
+camhub invite -name tablet -check motion   # another device in the same room
+camhub watch                    # the same events as JSON lines, for scripts
 ```
+
+The room is remembered between runs (`up -new` starts a fresh one), so links you already scanned keep working.
 
 A check is `person_presence`, `person_count`, `motion` or `object:label=<COCO label>`, with
 optional parameters: `person_presence:minConfidence=0.6,absentAfterMs=8000`. Long links make
 dense QR codes: embed few checks in the link and re-point devices later with `/assign`.
 
-`watch` flags: `-prefix` (mesh-common storagePrefix of the node app, default
+`up`/`watch` flags: `-prefix` (mesh-common storagePrefix of the node app, default
 `mesh-camera-node`), `-signaling` (default the same server mesh-common uses), `-turn`
 (credential URL, empty = STUN only), `-turn-origin` (the credential service answers browser origins only, so
-`camhub` sends an `Origin` header: by default the origin of `-page`, i.e. the deployed camera page), `-listen host:port` + `-token` for the local API,
+`camhub` sends an `Origin` header: by default the origin of `-page`, i.e. the deployed camera page), `-relay-only` (use only TURN relay candidates, to test the relay path; fails fast without TURN), `-listen host:port` + `-token` for the local API,
 `-webhook URL` with `-only person_presence:present` filters. Env: `CAMHUB_*`.
 
 ### Output

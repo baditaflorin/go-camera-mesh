@@ -104,6 +104,7 @@ type DeviceState struct {
 	Role        string                     `json:"role"`
 	Name        string                     `json:"name"`
 	Status      string                     `json:"status"`
+	Detail      string                     `json:"detail,omitempty"`
 	Caps        []string                   `json:"caps,omitempty"`
 	Checks      []Check                    `json:"checks,omitempty"`
 	Unsupported []string                   `json:"unsupported,omitempty"`
@@ -142,6 +143,7 @@ func ParseDevice(state json.RawMessage) (d DeviceState, ok bool) {
 		d.Name = "unnamed"
 	}
 	d.Status = clean(d.Status, 16)
+	d.Detail = clean(d.Detail, 120)
 	d.Caps = cleanList(d.Caps, 16, 32)
 	d.Unsupported = cleanList(d.Unsupported, 16, 32)
 	if len(d.Checks) > 16 {

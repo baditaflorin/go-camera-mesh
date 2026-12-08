@@ -2,9 +2,9 @@
 // camera nodes (phones, tablets) and joins their mesh-common room as a peer to
 // receive the events they report.
 //
-//	camhub invite -name kitchen -check person_presence        # new room + link + QR
-//	camhub invite -room <id> -name porch -check motion
-//	camhub watch  -room <id>                                  # NDJSON events on stdout
+//	camhub up                                  # QR code for your phone, then readable events
+//	camhub invite -name porch -check motion    # another device, same room
+//	camhub watch                               # JSON lines on stdout, for scripts
 //
 // See PROTOCOL.md for the wire format.
 package main
@@ -45,6 +45,9 @@ const (
 	defaultPage      = "https://baditaflorin.github.io/mesh-camera-node/"
 )
 
+// version is set at build time (-ldflags "-X main.version=v0.1.0").
+var version = "dev"
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -52,10 +55,15 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
+	case "up":
+		err = runWatch(os.Args[2:], true)
 	case "invite":
 		err = cmdInvite(os.Args[2:])
 	case "watch":
-		err = cmdWatch(os.Args[2:])
+		err = runWatch(os.Args[2:], false)
+	case "version", "-version", "--version":
+		fmt.Println("camhub", version)
+		return
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -70,12 +78,20 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `usage:
-  camhub invite [-room ID] -name NAME [-check SPEC]... [-page URL] [-qr=false]
-  camhub watch  -room ID [-listen 127.0.0.1:8787] [-token T] [-webhook URL] [-only TYPE[:STATE]]...
+	fmt.Fprint(os.Stderr, `camhub - receive camera events from phones and tablets
 
-A check SPEC is "person_presence", "motion", "person_count" or "object:label=cat",
-with optional parameters: "person_presence:minConfidence=0.6,absentAfterMs=8000".
+  camhub up                  start here: shows a QR code for your phone, then prints what it sees
+  camhub invite -name NAME   a join link + QR for another device (same room)
+  camhub watch               join the room and print events as JSON lines (for scripts)
+  camhub version
+
+Common options (up/invite):  -name NAME  -check SPEC (repeatable)  -sim  -new
+  A check SPEC is "person_presence" (default), "motion", "person_count" or "object:label=cat",
+  with optional parameters: "person_presence:minConfidence=0.6,absentAfterMs=8000".
+  -sim uses a simulated camera (no real camera needed); -new starts a new room.
+More (watch/up): -listen 127.0.0.1:8787 -token T  -webhook URL -only TYPE[:STATE]  -v
+
+The room is remembered between runs, so links you already scanned keep working.
 `)
 }
 
@@ -84,49 +100,77 @@ type multi []string
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
-func cmdInvite(args []string) error {
-	fs := flag.NewFlagSet("invite", flag.ExitOnError)
-	room := fs.String("room", "", "room id; a new one is created when empty")
-	name := fs.String("name", "", "device name, e.g. kitchen")
-	page := fs.String("page", env("CAMHUB_PAGE", defaultPage), "camera node page URL")
-	qr := fs.Bool("qr", true, "print a QR code")
-	var checks multi
-	fs.Var(&checks, "check", "check spec (repeatable)")
-	_ = fs.Parse(args)
+// pageWithSim adds ?sim=1 (the simulated camera) to a page URL.
+func pageWithSim(page string) string {
+	if strings.Contains(page, "?") {
+		return page + "&sim=1"
+	}
+	return page + "?sim=1"
+}
 
-	id := *room
-	if id == "" {
-		var err error
-		if id, err = protocol.NewRoomID(); err != nil {
-			return err
-		}
+// inviteLink builds the join link for one device.
+func inviteLink(page, roomID, name string, checkSpecs []string, sim bool) (string, error) {
+	if len(checkSpecs) == 0 {
+		checkSpecs = []string{protocol.TypePersonPresence}
 	}
-	cs, err := api.ParseChecks(checks)
+	cs, err := api.ParseChecks(checkSpecs)
 	if err != nil {
-		return err
+		return "", err
 	}
-	link, err := protocol.MakeLink(*page, id, *name, cs)
-	if err != nil {
-		return err
+	if sim {
+		page = pageWithSim(page)
 	}
-	if *qr {
+	return protocol.MakeLink(page, roomID, name, cs)
+}
+
+func printInvite(w io.Writer, link string, qr bool) error {
+	if qr {
 		art, err := qrterm.TextString(link)
 		if err != nil {
 			return err
 		}
-		fmt.Println(art)
+		fmt.Fprintln(w, art)
 	}
-	fmt.Println("room:", id)
-	fmt.Println("link:", link)
-	if *room == "" {
-		fmt.Println("\nnext: camhub watch -room", id)
-	}
+	fmt.Fprintln(w, link)
 	return nil
 }
 
-func cmdWatch(args []string) error {
+func cmdInvite(args []string) error {
+	fs := flag.NewFlagSet("invite", flag.ExitOnError)
+	room := fs.String("room", "", "room id (default: the saved room, created if there is none)")
+	fresh := fs.Bool("new", false, "start a new room instead of reusing the saved one")
+	name := fs.String("name", "phone", "device name, e.g. kitchen")
+	page := fs.String("page", env("CAMHUB_PAGE", defaultPage), "camera node page URL")
+	sim := fs.Bool("sim", false, "use a simulated camera (no real camera needed)")
+	qr := fs.Bool("qr", true, "print a QR code")
+	var checks multi
+	fs.Var(&checks, "check", "check spec (repeatable; default person_presence)")
+	_ = fs.Parse(args)
+
+	id, created, err := resolveRoom(*room, *fresh)
+	if err != nil {
+		return err
+	}
+	link, err := inviteLink(*page, id, *name, checks, *sim)
+	if err != nil {
+		return err
+	}
+	if err := printInvite(os.Stdout, link, *qr); err != nil {
+		return err
+	}
+	fmt.Println("room:", id)
+	if created {
+		fmt.Println("(a new room was created and saved)")
+	}
+	fmt.Println("\nnext: camhub up")
+	return nil
+}
+
+// runWatch joins the room and prints events. With up set it is the beginner path: it
+// reuses or creates the saved room, shows the invite for a phone, and prints readable lines.
+func runWatch(args []string, up bool) error {
 	fs := flag.NewFlagSet("watch", flag.ExitOnError)
-	room := fs.String("room", env("CAMHUB_ROOM", ""), "room id")
+	room := fs.String("room", env("CAMHUB_ROOM", ""), "room id (default: the saved room)")
 	prefix := fs.String("prefix", env("CAMHUB_PREFIX", defaultPrefix), "mesh-common storagePrefix of the camera node app")
 	signaling := fs.String("signaling", env("CAMHUB_SIGNALING", defaultSignaling), "y-webrtc signaling URL (ws:// or wss://)")
 	turn := fs.String("turn", env("CAMHUB_TURN", defaultTurnToken), "TURN credential URL; empty for STUN only")
@@ -140,14 +184,38 @@ func cmdWatch(args []string) error {
 	var only multi
 	fs.Var(&only, "only", "webhook filter TYPE or TYPE:STATE, e.g. person_presence:present (repeatable)")
 	verbose := fs.Bool("v", false, "debug logging")
+	pretty := fs.Bool("pretty", up, "print readable lines instead of JSON")
+	// extras for `up`
+	name := fs.String("name", "phone", "up: name of the first device")
+	sim := fs.Bool("sim", false, "up: simulated camera, no real camera needed")
+	fresh := fs.Bool("new", false, "up: start a new room instead of reusing the saved one")
+	qr := fs.Bool("qr", true, "up: print a QR code")
+	var checks multi
+	fs.Var(&checks, "check", "up: check spec (repeatable; default person_presence)")
 	_ = fs.Parse(args)
 
-	if !protocol.ValidRoomID(*room) {
-		return errors.New("-room is required (the id printed by `camhub invite`)")
+	roomID := *room
+	var created bool
+	var err error
+	switch {
+	case up:
+		if roomID, created, err = resolveRoom(*room, *fresh); err != nil {
+			return err
+		}
+	case roomID == "":
+		if roomID = loadRoom(); roomID == "" {
+			return errors.New("no room yet: run `camhub up` (or `camhub invite`) first, or pass -room")
+		}
+	case !protocol.ValidRoomID(roomID):
+		return errors.New("-room is not a valid room id")
 	}
+
 	level := slog.LevelInfo
-	if *verbose {
+	switch {
+	case *verbose:
 		level = slog.LevelDebug
+	case *pretty:
+		level = slog.LevelWarn
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
@@ -163,10 +231,24 @@ func cmdWatch(args []string) error {
 	}
 	var wh *webhookSink
 	if *webhook != "" {
-		var err error
 		if wh, err = newWebhook(*webhook, only, log); err != nil {
 			return err
 		}
+	}
+	if up {
+		link, err := inviteLink(*page, roomID, *name, checks, *sim)
+		if err != nil {
+			return err
+		}
+		if created {
+			fmt.Fprintln(os.Stderr, "Created a new room (saved, so links keep working next time).")
+		}
+		fmt.Fprintf(os.Stderr, "\nOn your phone: scan this QR code with the camera app, or open the link below.\n\n")
+		if err := printInvite(os.Stderr, link, *qr); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "\nThen tap \"Start camera\" on the page and allow the camera.\n")
+		fmt.Fprintf(os.Stderr, "Another device:  camhub invite -name tablet        Stop: Ctrl-C\n\nWaiting for devices...\n\n")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -178,7 +260,7 @@ func cmdWatch(args []string) error {
 	}
 	p, err := mesh.New(mesh.Config{
 		SignalingURL: *signaling,
-		Room:         protocol.RoomName(*prefix, *room),
+		Room:         protocol.RoomName(*prefix, roomID),
 		ICEServers:   ice,
 		RelayOnly:    *relayOnly,
 		Log:          log,
@@ -220,19 +302,25 @@ func cmdWatch(args []string) error {
 		if err != nil {
 			return err
 		}
-		srv := &http.Server{Handler: api.Handler(api.Hooks{Hub: h, Bus: bus, Room: *room, PageURL: *page, Assign: assign, Token: *token}),
+		srv := &http.Server{Handler: api.Handler(api.Hooks{Hub: h, Bus: bus, Room: roomID, PageURL: *page, Assign: assign, Token: *token}),
 			ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = srv.Serve(ln) }()
 		go func() { <-ctx.Done(); _ = srv.Close() }()
 		log.Info("api listening", "addr", ln.Addr().String())
 	}
 
-	// stdout: one JSON object per line
+	// stdout: readable lines, or one JSON object per line
 	out, cancelOut := bus.Subscribe()
 	defer cancelOut()
 	go func() {
 		enc := json.NewEncoder(os.Stdout)
 		for e := range out {
+			if *pretty {
+				if line := formatEnvelope(e); line != "" {
+					fmt.Println(line)
+				}
+				continue
+			}
 			_ = enc.Encode(e)
 		}
 	}()
@@ -253,7 +341,7 @@ func cmdWatch(args []string) error {
 		}
 	}()
 
-	log.Info("joining room", "room", protocol.RoomName(*prefix, *room), "signaling", *signaling)
+	log.Info("joining room", "room", protocol.RoomName(*prefix, roomID), "signaling", *signaling)
 	p.Run(ctx)
 	return nil
 }

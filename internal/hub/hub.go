@@ -29,6 +29,8 @@ type Envelope struct {
 	ClientID uint32                     `json:"client_id"`
 	Event    *protocol.Event            `json:"event,omitempty"`
 	Status   string                     `json:"status,omitempty"`
+	Detail   string                     `json:"detail,omitempty"` // why a camera is denied or failed
+	Label    string                     `json:"label,omitempty"`  // object label, for object events
 	Checks   []protocol.Check           `json:"checks,omitempty"`
 	State    map[string]json.RawMessage `json:"state,omitempty"`
 }
@@ -47,9 +49,10 @@ type DeviceInfo struct {
 const seenCap = 256 // remembered event ids per device
 
 type device struct {
-	info  DeviceInfo
-	seen  map[string]struct{}
-	order []string
+	info   DeviceInfo
+	detail string
+	seen   map[string]struct{}
+	order  []string
 }
 
 func (d *device) remember(id string) bool {
@@ -107,23 +110,29 @@ func (h *Hub) Handle(ch yproto.Change) []Envelope {
 		for _, e := range st.Events {
 			dev.remember(e.ID)
 		}
-		dev.info = info
+		dev.info, dev.detail = info, st.Detail
 		h.devices[ch.ClientID] = dev
 		return []Envelope{{Type: TypeDeviceOnline, T: now, Device: st.Name, ClientID: ch.ClientID,
-			Status: st.Status, Checks: st.Checks, State: st.State}}
+			Status: st.Status, Detail: st.Detail, Checks: st.Checks, State: st.State}}
 	}
 
 	var out []Envelope
-	if st.Status != dev.info.Status {
-		out = append(out, Envelope{Type: TypeDeviceStatus, T: now, Device: st.Name, ClientID: ch.ClientID, Status: st.Status})
+	if st.Status != dev.info.Status || st.Detail != dev.detail {
+		out = append(out, Envelope{Type: TypeDeviceStatus, T: now, Device: st.Name, ClientID: ch.ClientID, Status: st.Status, Detail: st.Detail})
+	}
+	labels := map[string]string{}
+	for _, c := range st.Checks {
+		if l, ok := c.Params["label"].(string); ok && c.Type == protocol.TypeObject {
+			labels[c.ID] = l
+		}
 	}
 	for i := range st.Events {
 		e := st.Events[i]
 		if dev.remember(e.ID) {
-			out = append(out, Envelope{Type: TypeEvent, T: now, Device: st.Name, ClientID: ch.ClientID, Event: &e})
+			out = append(out, Envelope{Type: TypeEvent, T: now, Device: st.Name, ClientID: ch.ClientID, Event: &e, Label: labels[e.Check]})
 		}
 	}
-	dev.info = info
+	dev.info, dev.detail = info, st.Detail
 	return out
 }
 

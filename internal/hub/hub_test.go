@@ -135,3 +135,33 @@ func TestBusDropsOldestForSlowSubscriber(t *testing.T) {
 	cancel() // idempotent
 	b.Publish(Envelope{})
 }
+
+func TestStatusDetailAndObjectLabel(t *testing.T) {
+	h := New()
+	denied := json.RawMessage(`{"cam":{"v":1,"role":"camera","name":"phone","status":"denied","detail":"Permission denied"}}`)
+	out := h.Handle(yproto.Change{ClientID: 3, State: denied})
+	if len(out) != 1 || out[0].Type != TypeDeviceOnline || out[0].Status != "denied" || out[0].Detail != "Permission denied" {
+		t.Fatalf("online: %+v", out)
+	}
+	// same status, new detail: reported; unchanged: silent
+	again := json.RawMessage(`{"cam":{"v":1,"role":"camera","name":"phone","status":"denied","detail":"Dismissed"}}`)
+	if out = h.Handle(yproto.Change{ClientID: 3, State: again}); len(out) != 1 || out[0].Detail != "Dismissed" {
+		t.Fatalf("detail change: %+v", out)
+	}
+	if out = h.Handle(yproto.Change{ClientID: 3, State: again}); len(out) != 0 {
+		t.Fatalf("repeat: %+v", out)
+	}
+	obj := json.RawMessage(`{"cam":{"v":1,"role":"camera","name":"phone","status":"running","detail":"",` +
+		`"checks":[{"id":"c1","type":"object","params":{"label":"cat"}}],` +
+		`"events":[{"id":"o-1","t":1,"check":"c1","type":"object","state":"present","conf":0.8}]}}`)
+	out = h.Handle(yproto.Change{ClientID: 3, State: obj})
+	var got *Envelope
+	for i := range out {
+		if out[i].Type == TypeEvent {
+			got = &out[i]
+		}
+	}
+	if got == nil || got.Label != "cat" {
+		t.Fatalf("object event label: %+v", out)
+	}
+}
