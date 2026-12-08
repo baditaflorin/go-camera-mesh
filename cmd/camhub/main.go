@@ -110,9 +110,8 @@ func pageWithSim(page string) string {
 
 // inviteLink builds the join link for one device.
 func inviteLink(page, roomID, name string, checkSpecs []string, sim bool) (string, error) {
-	if len(checkSpecs) == 0 {
-		checkSpecs = []string{protocol.TypePersonPresence}
-	}
+	// With no checks the link carries only the room and name (a short link makes a small,
+	// easy-to-scan QR code); the camera page then runs its default, person presence.
 	cs, err := api.ParseChecks(checkSpecs)
 	if err != nil {
 		return "", err
@@ -144,7 +143,7 @@ func cmdInvite(args []string) error {
 	sim := fs.Bool("sim", false, "use a simulated camera (no real camera needed)")
 	qr := fs.Bool("qr", true, "print a QR code")
 	var checks multi
-	fs.Var(&checks, "check", "check spec (repeatable; default person_presence)")
+	fs.Var(&checks, "check", "check spec (repeatable; default: the page watches for people)")
 	_ = fs.Parse(args)
 
 	id, created, err := resolveRoom(*room, *fresh)
@@ -191,7 +190,7 @@ func runWatch(args []string, up bool) error {
 	fresh := fs.Bool("new", false, "up: start a new room instead of reusing the saved one")
 	qr := fs.Bool("qr", true, "up: print a QR code")
 	var checks multi
-	fs.Var(&checks, "check", "up: check spec (repeatable; default person_presence)")
+	fs.Var(&checks, "check", "up: check spec (repeatable; default: the page watches for people)")
 	_ = fs.Parse(args)
 
 	roomID := *room

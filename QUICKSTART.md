@@ -26,7 +26,7 @@ phone connect straight to the laptop on the same Wi-Fi.
 ./camhub up -sim
 ```
 
-It prints a QR code and a link. On the phone, open the camera app, point it at the QR code and tap the
+It prints a QR code and a link (make the terminal window tall enough to show the whole QR code, or just use the link). On the phone, open the camera app, point it at the QR code and tap the
 banner (or type the link into the browser). The page says **"Camera node (simulated)"**. In the laptop
 terminal you should see lines appear within a few seconds:
 
