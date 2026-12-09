@@ -41,6 +41,11 @@ dense QR codes: embed few checks in the link and re-point devices later with `/a
 `-password` (or `CAMHUB_PASSWORD`; optional room password, see QUICKSTART.md section 7), `-webhook URL` or `-exec 'COMMAND'` (run per event with `CAMHUB_*` variables and the JSON on stdin; `-exec-timeout`)
 with `-only person_presence:present` filters. QUICKSTART.md section 6 lists the variables. Env: `CAMHUB_*`.
 
+### Testing
+
+`./e2e/run.sh` runs the real binary, the real camera page and a fake camera end to end on the build
+server (see [e2e/README.md](e2e/README.md)). Unit tests: `scripts/remote-go.sh test -race ./...`.
+
 ### Output
 
 ```json

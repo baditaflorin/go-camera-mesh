@@ -1,0 +1,9 @@
+{
+  "name": "camhub-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end harness: real hub binary + real camera page in headless Chromium with a fake camera",
+  "dependencies": {
+    "playwright": "1.58.2"
+  }
+}

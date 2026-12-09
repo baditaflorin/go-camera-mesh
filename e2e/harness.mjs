@@ -1,0 +1,399 @@
+// End-to-end harness. Runs inside the Playwright container (see run.sh): a real `camhub` binary,
+// the real camera page in headless Chromium, and a fake camera that plays a photo of a person.
+// Prints one PASS/FAIL line per check and exits 1 if any failed. Not a unit test: it takes minutes.
+//
+// Env: E2E_ROOT (default /w: camhub, page/, fixtures/), PAGE_URL (test a deployed page instead of
+// the staged one), E2E_ONLY (comma list of scenario names), E2E_OUT (default /w/out).
+import { chromium } from "playwright";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+
+const ROOT = process.env.E2E_ROOT ?? "/w";
+const OUT = process.env.E2E_OUT ?? path.join(ROOT, "out");
+const HUB_BIN = path.join(ROOT, "camhub");
+const PAGE_DIR = path.join(ROOT, "page");
+const FX_DIR = path.join(ROOT, "fixtures");
+const STATIC_PORT = 4180;
+const PAGE_URL = process.env.PAGE_URL || `http://127.0.0.1:${STATIC_PORT}/mesh-camera-node/`;
+const ONLY = (process.env.E2E_ONLY ?? "").split(",").filter(Boolean);
+const PERSON_X = 0.19; // where the person stands in fixtures/person.jpg, as a fraction of its width
+fs.mkdirSync(OUT, { recursive: true });
+
+const results = [];
+const t0 = Date.now();
+const stamp = () => `${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s`;
+const log = (...a) => console.log(stamp(), ...a);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function check(scenario, name, ok, detail = "") {
+  results.push({ scenario, name, ok, detail });
+  console.log(`${stamp()} ${ok ? "PASS" : "FAIL"}  [${scenario}] ${name}${!ok && detail ? `\n          ${detail}` : ""}`);
+  return ok;
+}
+
+// ---- static server for the staged page and the fixtures --------------------------------------
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".json": "application/json", ".jpg": "image/jpeg", ".png": "image/png", ".svg": "image/svg+xml", ".map": "application/json" };
+function startStatic() {
+  const server = http.createServer((req, res) => {
+    const p = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    let base, rel;
+    if (p.startsWith("/mesh-camera-node/")) [base, rel] = [PAGE_DIR, p.slice("/mesh-camera-node/".length)];
+    else if (p.startsWith("/__fx/")) [base, rel] = [FX_DIR, p.slice("/__fx/".length)];
+    else return void (res.writeHead(404), res.end("not found"));
+    if (rel === "" || rel.endsWith("/")) rel += "index.html";
+    const file = path.resolve(base, rel);
+    if (!file.startsWith(path.resolve(base) + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return void (res.writeHead(404), res.end("not found"));
+    res.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "cache-control": "no-store" });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => server.listen(STATIC_PORT, "127.0.0.1", () => resolve(server)));
+}
+
+// ---- the hub ---------------------------------------------------------------------------------
+class Hub {
+  constructor(label, { port, args = [], env = {}, state } = {}) {
+    this.label = label;
+    this.port = port;
+    this.args = args;
+    this.state = state ?? path.join(fs.mkdtempSync(path.join(os.tmpdir(), "camhub-e2e-")), "state.json");
+    this.env = env;
+    this.events = [];
+    this.logLines = [];
+    this.link = null;
+  }
+  async start() {
+    this.proc = spawn(HUB_BIN, ["up", "-qr=false", "-listen", `127.0.0.1:${this.port}`, ...this.args], {
+      env: { ...process.env, CAMHUB_STATE: this.state, CAMHUB_PASSWORD: "", ...this.env },
+    });
+    const onData = (buf) => {
+      for (const line of buf.toString().split("\n")) {
+        if (!line.trim()) continue;
+        this.logLines.push(line);
+        const m = line.match(/(https?:\/\/\S+#r=\S+)/);
+        if (m && !this.link) this.link = m[1];
+      }
+    };
+    this.proc.stdout.on("data", onData);
+    this.proc.stderr.on("data", onData);
+    const dead = new Promise((_, rej) => this.proc.on("exit", (c) => rej(new Error(`camhub exited early (${c}): ${this.logLines.slice(-5).join(" | ")}`))));
+    await Promise.race([dead, this.until(() => this.link, 10_000, "join link")]);
+    this.proc.removeAllListeners("exit");
+    this.sse();
+    await this.until(() => this.apiUp, 10_000, "hub API");
+  }
+  async sse() {
+    this.apiUp = false;
+    for (let i = 0; i < 40 && !this.stopped; i++) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${this.port}/events`);
+        this.apiUp = true;
+        let buf = "";
+        for await (const chunk of res.body) {
+          buf += Buffer.from(chunk).toString();
+          let i2;
+          while ((i2 = buf.indexOf("\n\n")) >= 0) {
+            const block = buf.slice(0, i2);
+            buf = buf.slice(i2 + 2);
+            const d = block.split("\n").find((l) => l.startsWith("data: "));
+            if (d) this.events.push({ ...JSON.parse(d.slice(6)), _at: Date.now() });
+          }
+        }
+      } catch {
+        await sleep(200);
+      }
+    }
+  }
+  async until(fn, ms, what) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const v = fn();
+      if (v) return v;
+      await sleep(100);
+    }
+    throw new Error(`timed out after ${ms} ms waiting for ${what}`);
+  }
+  mark() {
+    return this.events.length;
+  }
+  /** The first event after `from` that satisfies pred, or null after ms. */
+  async waitEvent(pred, ms, from = 0) {
+    const end = Date.now() + ms;
+    let i = from;
+    while (Date.now() < end) {
+      for (; i < this.events.length; i++) if (pred(this.events[i])) return this.events[i];
+      await sleep(100);
+    }
+    return null;
+  }
+  async devices() {
+    return (await (await fetch(`http://127.0.0.1:${this.port}/devices`)).json()).devices;
+  }
+  async assign(body) {
+    const r = await fetch(`http://127.0.0.1:${this.port}/assign`, { method: "POST", body: JSON.stringify(body) });
+    return r.status;
+  }
+  /** A join link for another device in the same room, made by the binary with its own password. */
+  invite(name, password, extra = []) {
+    const r = spawnSync(HUB_BIN, ["invite", "-qr=false", "-name", name, "-page", PAGE_URL, ...extra], {
+      env: { ...process.env, CAMHUB_STATE: this.state, CAMHUB_PASSWORD: password ?? "" },
+      encoding: "utf8",
+    });
+    const m = r.stdout.match(/(https?:\/\/\S+#r=\S+)/);
+    if (!m) throw new Error(`camhub invite failed: ${r.stdout} ${r.stderr}`);
+    return m[1];
+  }
+  stop() {
+    this.stopped = true;
+    this.proc?.kill("SIGTERM");
+  }
+  dump() {
+    fs.writeFileSync(path.join(OUT, `${this.label}-hub.log`), this.logLines.join("\n"));
+    fs.writeFileSync(path.join(OUT, `${this.label}-events.json`), JSON.stringify(this.events, null, 1));
+  }
+}
+
+const is = (type, state, extra = {}) => (e) =>
+  e.type === "event" && e.event.type === type && e.event.state === state && Object.entries(extra).every(([k, v]) => (k === "label" ? e.label === v : e.event[k] === v));
+
+// ---- the fake camera -------------------------------------------------------------------------
+// Runs in the page. window.__scene = { mode: "flat"|"person", level, x } is changed by the test.
+function fakeCamera({ photoUrl, personX }) {
+  const W = 640, H = 480;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  const img = new Image();
+  img.src = photoUrl;
+  window.__scene = { mode: "flat", level: 0.55, x: 0.7 };
+  const draw = () => {
+    const s = window.__scene;
+    if (s.mode === "person" && img.complete && img.naturalWidth) {
+      ctx.fillStyle = "#777";
+      ctx.fillRect(0, 0, W, H);
+      const iw = img.naturalWidth * (H / img.naturalHeight);
+      ctx.drawImage(img, s.x * W - personX * iw, 0, iw, H);
+    } else {
+      const v = Math.round(255 * s.level);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  };
+  setInterval(draw, 66);
+  draw();
+  const md = navigator.mediaDevices ?? {};
+  md.getUserMedia = async () => canvas.captureStream(15);
+  if (!navigator.mediaDevices) Object.defineProperty(navigator, "mediaDevices", { value: md });
+}
+
+async function newPage(browser, link, { fake = true, label }) {
+  const ctx = await browser.newContext({ permissions: ["camera"], viewport: { width: 480, height: 900 } });
+  if (fake) await ctx.addInitScript(fakeCamera, { photoUrl: `/__fx/person.jpg`, personX: PERSON_X });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  // The TURN credential service only answers the deployed origin, so from 127.0.0.1 the browser logs a
+  // CORS error and the page falls back to STUN. That is expected here, not a failure.
+  const expected = (t) => /turn\.0docker\.com\/credentials|net::ERR_FAILED/.test(t);
+  page.on("console", (m) => m.type() === "error" && !expected(m.text()) && errors.push(`console: ${m.text()}`));
+  // the fixtures are served by the static server; a deployed page needs the photo from the same origin
+  if (process.env.PAGE_URL) await page.route("**/__fx/person.jpg", (r) => r.fulfill({ body: fs.readFileSync(path.join(FX_DIR, "person.jpg")), contentType: "image/jpeg" }));
+  await page.goto(link);
+  return { ctx, page, errors, label };
+}
+const scene = (p, s) => p.page.evaluate((s) => Object.assign(window.__scene, s), s);
+
+// ---- scenarios -------------------------------------------------------------------------------
+async function detection(browser) {
+  const S = "detection";
+  const hub = new Hub(S, {
+    port: 8801,
+    args: ["-name", "cam1", "-page", PAGE_URL, "-check", "person_presence", "-check", "zone:name=right,x=0.5,y=0,w=0.5,h=1", "-check", "line:name=door,x1=0.5,y1=0,x2=0.5,y2=1", "-check", "lights"],
+  });
+  let p;
+  try {
+    await hub.start();
+    p = await newPage(browser, hub.link, { label: S });
+    const online = await hub.waitEvent((e) => e.type === "device_online" && e.device === "cam1", 30_000);
+    if (!check(S, "device joins the hub", !!online, "no device_online for cam1")) return;
+    await p.page.getByText("Start camera", { exact: false }).first().click({ timeout: 10_000 });
+    const running = await hub.waitEvent((e) => (e.type === "device_status" || e.type === "device_online") && e.device === "cam1" && e.status === "running", 90_000);
+    if (!check(S, "camera starts and the model loads", !!running, `status never became running; last: ${JSON.stringify(hub.events.filter((e) => e.status).slice(-2))}`)) return;
+
+    // empty bright room, then a person on the right
+    await scene(p, { mode: "flat", level: 0.55 });
+    check(S, "lights: bright empty room reports ON", !!(await hub.waitEvent(is("lights", "on"), 15_000)));
+    let m = hub.mark();
+    await scene(p, { mode: "person", x: 0.7 });
+    const present = await hub.waitEvent(is("person_presence", "present"), 30_000, m);
+    check(S, "person on the right: person_presence PRESENT", !!present, "no present event (model may not see the fixture)");
+    check(S, "  ... with a plausible count and confidence", !!present && present.event.count >= 1 && present.event.conf > 0.3, JSON.stringify(present?.event));
+    check(S, "person on the right: zone 'right' PRESENT", !!(await hub.waitEvent(is("zone", "present", { label: "right" }), 15_000, m)));
+
+    // walk right to left across the line
+    m = hub.mark();
+    for (let x = 0.7; x >= 0.3 - 1e-9; x -= 0.05) {
+      await scene(p, { x });
+      await sleep(450);
+    }
+    const inEv = await hub.waitEvent(is("line_crossing", "in", { label: "door" }), 10_000, m);
+    check(S, "walking right to left: line crossing IN", !!inEv, "no 'in' event");
+    check(S, "  ... counts 1 inside", inEv?.event.count === 1, JSON.stringify(inEv?.event));
+    check(S, "person gone from the zone: zone ABSENT", !!(await hub.waitEvent(is("zone", "absent", { label: "right" }), 12_000, m)));
+
+    // and back
+    m = hub.mark();
+    for (let x = 0.3; x <= 0.7 + 1e-9; x += 0.05) {
+      await scene(p, { x });
+      await sleep(450);
+    }
+    const outEv = await hub.waitEvent(is("line_crossing", "out", { label: "door" }), 10_000, m);
+    check(S, "walking left to right: line crossing OUT", !!outEv, "no 'out' event");
+    check(S, "  ... counts 0 inside", outEv?.event.count === 0, JSON.stringify(outEv?.event));
+
+    // empty again
+    m = hub.mark();
+    await scene(p, { mode: "flat", level: 0.55 });
+    check(S, "person leaves: person_presence ABSENT", !!(await hub.waitEvent(is("person_presence", "absent"), 20_000, m)));
+
+    // lights
+    m = hub.mark();
+    await scene(p, { mode: "flat", level: 0.06 });
+    const off = await hub.waitEvent(is("lights", "off"), 20_000, m);
+    check(S, "room goes dark: lights OFF", !!off);
+    check(S, "  ... reports a low level", off?.event.level < 0.18, JSON.stringify(off?.event));
+    m = hub.mark();
+    await scene(p, { mode: "flat", level: 0.6 });
+    check(S, "room lit again: lights ON", !!(await hub.waitEvent(is("lights", "on"), 20_000, m)));
+
+    await p.page.screenshot({ path: path.join(OUT, `${S}-page.png`) });
+    check(S, "no page errors", p.errors.length === 0, p.errors.slice(0, 3).join(" | "));
+  } catch (e) {
+    check(S, "scenario ran", false, String(e));
+  } finally {
+    hub.dump();
+    if (p) await p.page.screenshot({ path: path.join(OUT, `${S}-final.png`) }).catch(() => {});
+    await p?.ctx.close();
+    hub.stop();
+  }
+}
+
+async function password(browser) {
+  const S = "password";
+  const PW = "e2e test password 1";
+  const hub = new Hub(S, { port: 8802, env: { CAMHUB_PASSWORD: PW }, args: ["-sim", "-name", "okpw", "-page", PAGE_URL, "-check", "person_presence"] });
+  const ctxs = [];
+  try {
+    await hub.start();
+    const good = await newPage(browser, hub.link, { fake: false, label: "good" });
+    ctxs.push(good.ctx);
+    const on = await hub.waitEvent((e) => e.type === "device_online" && e.device === "okpw", 30_000);
+    check(S, "page with the right password joins", !!on);
+    check(S, "  ... and its events arrive (sealed, opened by the hub)", !!(await hub.waitEvent((e) => e.type === "event" && e.device === "okpw", 30_000)));
+    check(S, "hub accepts only sealed state (page sent no plaintext)", !hub.logLines.some((l) => /does not match the room password/.test(l)), hub.logLines.filter((l) => /password/.test(l)).join(" | "));
+
+    // hub -> page, sealed
+    const st = await hub.assign({ okpw: [{ id: "c1", type: "motion" }] });
+    check(S, "assign accepted by the API", st === 200, `status ${st}`);
+    const applied = await (async () => {
+      const end = Date.now() + 25_000;
+      while (Date.now() < end) {
+        const d = (await hub.devices()).find((x) => x.name === "okpw");
+        if (d?.checks?.some((c) => c.type === "motion")) return true;
+        await sleep(500);
+      }
+      return false;
+    })();
+    check(S, "sealed assignment reaches the page and is applied", applied);
+
+    // intruders
+    const warnsBefore = hub.logLines.filter((l) => /does not match the room password/.test(l)).length;
+    const wrong = await newPage(browser, hub.invite("wrongpw", "another password!", ["-sim"]), { fake: false, label: "wrong" });
+    ctxs.push(wrong.ctx);
+    const plain = await newPage(browser, hub.invite("nopw", "", ["-sim"]), { fake: false, label: "plain" });
+    ctxs.push(plain.ctx);
+    await hub.until(() => hub.logLines.filter((l) => /does not match the room password/.test(l)).length >= warnsBefore + 2, 40_000, "two rejections").catch(() => {});
+    const warns = hub.logLines.filter((l) => /does not match the room password/.test(l)).length - warnsBefore;
+    check(S, "wrong-password and no-password pages are rejected and reported", warns >= 2, `${warns} warnings`);
+    const names = (await hub.devices()).map((d) => d.name);
+    check(S, "  ... and never appear as devices", !names.includes("wrongpw") && !names.includes("nopw"), names.join(","));
+    check(S, "legitimate device is unaffected", names.includes("okpw"), names.join(","));
+  } catch (e) {
+    check(S, "scenario ran", false, String(e));
+  } finally {
+    hub.dump();
+    for (const c of ctxs) await c.close().catch(() => {});
+    hub.stop();
+  }
+}
+
+async function consume(browser) {
+  const S = "consume";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "camhub-e2e-exec-"));
+  const execLog = path.join(dir, "exec.log");
+  const hooks = [];
+  const recv = http.createServer((req, res) => {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      hooks.push(b);
+      res.writeHead(200).end();
+    });
+  });
+  await new Promise((r) => recv.listen(8899, "127.0.0.1", r));
+  const script = path.join(dir, "on-event.sh");
+  fs.writeFileSync(script, `#!/bin/sh\necho "$CAMHUB_EVENT device=$CAMHUB_DEVICE" >> ${execLog}\n`, { mode: 0o755 });
+  const hub = new Hub(S, {
+    port: 8803,
+    args: ["-sim", "-name", "phone", "-page", PAGE_URL, "-check", "person_presence", "-exec", script, "-webhook", "http://127.0.0.1:8899/hook", "-only", "person_presence:present"],
+  });
+  let p;
+  try {
+    await hub.start();
+    p = await newPage(browser, hub.link, { fake: false, label: S });
+    check(S, "device joins", !!(await hub.waitEvent((e) => e.type === "device_online" && e.device === "phone", 30_000)));
+    const gotExec = await hub.until(() => fs.existsSync(execLog) && fs.readFileSync(execLog, "utf8").includes("person_presence:present"), 40_000, "-exec output").catch(() => false);
+    check(S, "-exec runs the command for a matching event", !!gotExec);
+    const lines = fs.existsSync(execLog) ? fs.readFileSync(execLog, "utf8").trim().split("\n") : [];
+    check(S, "  ... and only for matching events (-only filter)", lines.length > 0 && lines.every((l) => l.startsWith("person_presence:present")), lines.join(" | "));
+    check(S, "  ... with the device name in the environment", lines.every((l) => l.endsWith("device=phone")), lines.join(" | "));
+    const gotHook = await hub.until(() => hooks.some((b) => b.includes('"state":"present"')), 20_000, "webhook").catch(() => false);
+    check(S, "-webhook posts the event as JSON", !!gotHook);
+    const api = await fetch(`http://127.0.0.1:8803/devices`);
+    check(S, "GET /devices lists the device", api.ok && (await api.json()).devices.some((d) => d.name === "phone"));
+    const m = hub.mark();
+    await p.ctx.close();
+    p = null;
+    check(S, "closing the page shows up as device_offline", !!(await hub.waitEvent((e) => e.type === "device_offline" && e.device === "phone", 45_000, m)));
+  } catch (e) {
+    check(S, "scenario ran", false, String(e));
+  } finally {
+    hub.dump();
+    await p?.ctx.close().catch(() => {});
+    hub.stop();
+    recv.close();
+  }
+}
+
+// ---- main ------------------------------------------------------------------------------------
+const scenarios = { detection, password, consume };
+const server = process.env.PAGE_URL ? null : await startStatic();
+const browser = await chromium.launch({
+  chromiumSandbox: false, // inside a container
+  args: ["--disable-features=WebRtcHideLocalIpsWithMdns", "--autoplay-policy=no-user-gesture-required", "--use-fake-ui-for-media-stream"],
+});
+log(`page: ${PAGE_URL}`);
+for (const [name, fn] of Object.entries(scenarios)) {
+  if (ONLY.length && !ONLY.includes(name)) continue;
+  log(`--- ${name}`);
+  await fn(browser);
+}
+await browser.close();
+server?.close();
+const failed = results.filter((r) => !r.ok);
+fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify({ at: new Date().toISOString(), page: PAGE_URL, results }, null, 1));
+console.log(`\n${results.length - failed.length}/${results.length} checks passed${failed.length ? `, ${failed.length} FAILED` : ""}`);
+process.exit(failed.length ? 1 : 0);
