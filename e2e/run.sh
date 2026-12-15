@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# e2e/run.sh [--build-page] [--page-url URL] [--only detection,password,consume]
+# e2e/run.sh [--build-page] [--page-url URL] [--only detection,password,consume,serve]
 #
 # One command: builds camhub from this checkout (on the build server), takes the camera page
 # (default: ../mesh-camera-node/docs, the committed build; --build-page builds it from source first;

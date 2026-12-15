@@ -1,0 +1,271 @@
+// camhub dashboard. No framework and no inline code: everything that comes from the server is put on
+// the page with textContent, never as HTML.
+"use strict";
+
+const app = document.getElementById("app");
+let me = null;
+let tab = "cameras";
+let stream = null;
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(Infinity)) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return n;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { "X-CamHub": "1", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    credentials: "same-origin",
+  });
+  if (res.headers.get("Content-Type") === "image/png") return res.blob();
+  let data = {};
+  try { data = await res.json(); } catch { /* no body */ }
+  if (!res.ok) {
+    const e = new Error(data.error || `error ${res.status}`);
+    e.status = res.status;
+    throw e;
+  }
+  return data;
+}
+
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour12: false });
+const when = (iso) => new Date(iso).toLocaleString([], { hour12: false });
+
+function render(...nodes) {
+  if (stream) { stream.close(); stream = null; }
+  app.replaceChildren(...nodes);
+}
+
+// ---- first screens ----
+
+function form(title, fields, submitLabel, onSubmit, note) {
+  const err = el("p", { class: "err", role: "alert" });
+  const inputs = fields.map((f) => el("input", { id: f.id, type: f.type || "text", autocomplete: f.autocomplete, required: true, minlength: f.min, maxlength: f.max }));
+  const f = el("form", { class: "card", onsubmit: async (e) => {
+    e.preventDefault();
+    err.textContent = "";
+    try { await onSubmit(Object.fromEntries(fields.map((x, i) => [x.id, inputs[i].value]))); }
+    catch (x) { err.textContent = x.message; }
+  } },
+    el("h1", {}, title),
+    note ? el("p", { class: "muted" }, note) : "",
+    fields.map((x, i) => [el("label", { for: x.id }, x.label), inputs[i]]),
+    err,
+    el("div", { class: "row" }, el("button", { class: "primary", type: "submit" }, submitLabel)));
+  return f;
+}
+
+function loginScreen() {
+  render(form("camhub", [
+    { id: "name", label: "Name", autocomplete: "username" },
+    { id: "password", label: "Password", type: "password", autocomplete: "current-password" },
+  ], "Log in", async (v) => {
+    me = await api("POST", "/api/login", { name: v.name, password: v.password });
+    main();
+  }));
+}
+
+function joinScreen(kind) {
+  const token = location.hash.slice(1);
+  history.replaceState(null, "", location.pathname); // the token must not stay in the address bar
+  const first = kind === "setup";
+  if (!token) {
+    render(el("div", { class: "card" }, el("h1", {}, "camhub"), el("p", {}, "This link is missing its key. Open the full link again.")));
+    return;
+  }
+  render(form(first ? "Set up camhub" : "Join camhub", [
+    { id: "name", label: first ? "Your name" : "Choose a name", autocomplete: "username", min: 3, max: 32 },
+    { id: "password", label: "Password (at least 12 characters)", type: "password", autocomplete: "new-password", min: 12, max: 128 },
+  ], first ? "Create the owner account" : "Create my account", async (v) => {
+    me = await api("POST", first ? "/api/setup" : "/api/join", { token, name: v.name, password: v.password });
+    history.replaceState(null, "", "/");
+    main();
+  }, first ? "You are the owner: you can add phones and people." : "You were invited to look at the cameras."));
+}
+
+// ---- main ----
+
+function header() {
+  return el("div", { class: "bar" },
+    el("h1", {}, "camhub"),
+    el("div", { class: "row" }, el("span", { class: "muted" }, `${me.name} · ${me.role}`),
+      el("button", { onclick: async () => { try { await api("POST", "/api/logout"); } catch { /* already gone */ } me = null; loginScreen(); } }, "Log out")));
+}
+
+function tabsBar() {
+  const names = [["cameras", "Cameras"], ["events", "Events"]];
+  if (me.role === "owner") names.push(["people", "People"], ["tokens", "API tokens"], ["audit", "Activity log"]);
+  return el("div", { class: "tabs", role: "tablist" }, names.map(([k, label]) =>
+    el("button", { role: "tab", "aria-pressed": String(tab === k), onclick: () => { tab = k; main(); } }, label)));
+}
+
+async function main() {
+  const body = el("div", {});
+  render(el("div", {}, header(), tabsBar(), body));
+  try {
+    await ({ cameras, events, people, tokens, audit }[tab])(body);
+  } catch (e) {
+    if (e.status === 401) { me = null; loginScreen(); return; }
+    body.replaceChildren(el("p", { class: "err" }, e.message));
+  }
+}
+
+const PRESETS = {
+  presence: ["Person present or not", [{ id: "presence", type: "person_presence" }]],
+  count: ["Count the people", [{ id: "count", type: "person_count" }]],
+  motion: ["Motion", [{ id: "motion", type: "motion" }]],
+  both: ["Person and motion", [{ id: "presence", type: "person_presence" }, { id: "motion", type: "motion" }]],
+};
+
+function stateLine(d) {
+  if (!d.online) return "offline";
+  const bits = [d.status];
+  for (const c of d.checks) {
+    const s = d.state && d.state[c.id];
+    if (!s) continue;
+    if (s.count !== undefined && c.type === "person_count") bits.push(`${s.count} people`);
+    else if (s.present !== undefined) bits.push(`${c.type.replace("_", " ")}: ${s.present ? "yes" : "no"}`);
+  }
+  return bits.join(" · ");
+}
+
+async function cameras(body) {
+  const owner = me.role === "owner";
+  const box = el("div", {});
+  const load = async () => {
+    const { devices } = await api("GET", "/api/devices");
+    const cards = devices.map((d) => el("div", { class: "card" },
+      el("div", { class: "row between" },
+        el("div", { class: "row" }, el("span", { class: d.online ? "dot on" : "dot", "aria-hidden": "true" }), el("strong", {}, d.name)),
+        owner ? el("button", { class: "danger", onclick: async () => {
+          if (!confirm(`Remove ${d.name}? It will be disconnected and must be set up again.`)) return;
+          await api("DELETE", `/api/devices/${encodeURIComponent(d.id)}`);
+          load();
+        } }, "Remove") : ""),
+      el("p", { class: "muted" }, stateLine(d)),
+      el("p", { class: "muted" }, "Watching for: " + (d.checks.map((c) => c.type.replace("_", " ")).join(", ") || "nothing"))));
+    box.replaceChildren(...(cards.length ? cards : [el("p", { class: "muted" }, owner ? "No phone yet. Add one below." : "No cameras yet.")]));
+  };
+  await load();
+  body.append(el("h2", {}, "Cameras"), box);
+  if (owner) body.append(addPhone());
+  // keep the list current: any event or device change refreshes it
+  stream = new EventSource("/api/stream");
+  let t = null;
+  const refresh = () => { clearTimeout(t); t = setTimeout(() => { load().catch(() => {}); }, 800); };
+  for (const type of ["event", "device_online", "device_offline", "device_status"]) stream.addEventListener(type, refresh);
+}
+
+function addPhone() {
+  const out = el("div", {});
+  const name = el("input", { id: "pname", maxlength: 32, required: true, placeholder: "kitchen" });
+  const preset = el("select", { id: "ppreset" }, Object.entries(PRESETS).map(([k, v]) => el("option", { value: k }, v[0])));
+  const err = el("p", { class: "err", role: "alert" });
+  return el("form", { class: "card", onsubmit: async (e) => {
+    e.preventDefault();
+    err.textContent = "";
+    out.replaceChildren();
+    try {
+      const r = await api("POST", "/api/device-invites", { name: name.value.trim(), checks: PRESETS[preset.value][1] });
+      const png = await api("POST", "/api/qr", { text: r.link });
+      out.append(
+        el("p", {}, "Open this link on the phone (or scan the code). It works once and expires at ", when(r.expires), "."),
+        el("img", { class: "qr", alt: "QR code for the phone link", src: URL.createObjectURL(png) }),
+        el("div", { class: "link" }, r.link),
+        el("button", { type: "button", onclick: () => navigator.clipboard && navigator.clipboard.writeText(r.link) }, "Copy link"));
+    } catch (x) { err.textContent = x.message; }
+  } },
+    el("h2", {}, "Add a phone"),
+    el("label", { for: "pname" }, "Name (letters, digits, space, - and _)"), name,
+    el("label", { for: "ppreset" }, "What should it watch for?"), preset,
+    err, el("div", { class: "row" }, el("button", { class: "primary", type: "submit" }, "Make a link")), out);
+}
+
+async function events(body) {
+  const { events: past } = await api("GET", "/api/events?limit=100");
+  const list = el("ul", { class: "list", "aria-live": "polite" });
+  const add = (e, top) => {
+    const text = e.type === "event" && e.event ? `${e.event.type} ${e.event.state}${e.label ? ` (${e.label})` : ""}` : e.type.replace("_", " ");
+    const li = el("li", {}, el("span", {}, `${clock(e.t)} · ${e.device}`), el("strong", {}, text));
+    top ? list.prepend(li) : list.append(li);
+  };
+  past.slice().reverse().forEach((e) => add(e, false));
+  body.append(el("h2", {}, "Events"), el("div", { class: "card" }, list));
+  if (stream) stream.close();
+  stream = new EventSource("/api/stream");
+  for (const type of ["event", "device_online", "device_offline", "device_status"]) {
+    stream.addEventListener(type, (m) => { try { add(JSON.parse(m.data), true); } catch { /* skip */ } });
+  }
+}
+
+async function people(body) {
+  const { users } = await api("GET", "/api/users");
+  const out = el("div", {});
+  const role = el("select", { id: "role" }, el("option", { value: "viewer" }, "Viewer: can look, cannot change"), el("option", { value: "owner" }, "Owner: can change everything"));
+  const err = el("p", { class: "err", role: "alert" });
+  body.append(el("h2", {}, "People"), el("div", { class: "card" }, el("ul", { class: "list" }, users.map((u) => el("li", {},
+    el("span", {}, u.name, " ", el("span", { class: "pill" }, u.role), u.disabled ? el("span", { class: "pill" }, "disabled") : ""),
+    el("span", { class: "row" },
+      el("button", { onclick: async () => { try { await api("PATCH", `/api/users/${u.id}`, { disabled: !u.disabled }); main(); } catch (x) { alert(x.message); } } }, u.disabled ? "Enable" : "Disable"),
+      el("button", { class: "danger", onclick: async () => { if (!confirm(`Delete ${u.name}?`)) return; try { await api("DELETE", `/api/users/${u.id}`); main(); } catch (x) { alert(x.message); } } }, "Delete")))))),
+  el("form", { class: "card", onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = ""; out.replaceChildren();
+    try {
+      const r = await api("POST", "/api/user-invites", { role: role.value });
+      out.append(el("p", {}, "Send this link to the person. It works once and expires at ", when(r.expires), "."), el("div", { class: "link" }, r.link));
+    } catch (x) { err.textContent = x.message; }
+  } }, el("h2", {}, "Invite a person"), el("label", { for: "role" }, "Role"), role, err,
+  el("div", { class: "row" }, el("button", { class: "primary", type: "submit" }, "Make a link")), out));
+}
+
+async function tokens(body) {
+  const { tokens: list } = await api("GET", "/api/tokens");
+  const out = el("div", {});
+  const name = el("input", { id: "tname", maxlength: 40, required: true, placeholder: "home assistant" });
+  const err = el("p", { class: "err", role: "alert" });
+  body.append(el("h2", {}, "API tokens"),
+    el("p", { class: "muted" }, "Read-only keys for other programs (Authorization: Bearer …) to read /api/devices, /api/events and /api/stream."),
+    el("div", { class: "card" }, el("ul", { class: "list" }, list.length ? list.map((t) => el("li", {},
+      el("span", {}, t.name, " ", el("span", { class: "muted" }, "made ", when(t.created))),
+      el("button", { class: "danger", onclick: async () => { if (!confirm(`Delete token ${t.name}?`)) return; await api("DELETE", `/api/tokens/${t.id}`); main(); } }, "Delete"))) : [el("li", {}, "None yet")])),
+    el("form", { class: "card", onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = ""; out.replaceChildren();
+      try {
+        const r = await api("POST", "/api/tokens", { name: name.value.trim() });
+        out.append(el("p", {}, "Copy it now: it is shown only once."), el("div", { class: "link" }, r.token));
+      } catch (x) { err.textContent = x.message; }
+    } }, el("h2", {}, "New token"), el("label", { for: "tname" }, "Name"), name, err,
+    el("div", { class: "row" }, el("button", { class: "primary", type: "submit" }, "Create")), out));
+}
+
+async function audit(body) {
+  const { audit: rec } = await api("GET", "/api/audit?limit=200");
+  body.append(el("h2", {}, "Activity log"), el("div", { class: "card" }, el("ul", { class: "list" }, rec.slice().reverse().map((r) =>
+    el("li", {}, el("span", {}, when(r.t), " · ", r.actor), el("span", { class: "muted" }, r.action, r.target ? ` · ${r.target}` : "", ` · ${r.addr}`))))));
+}
+
+// ---- start ----
+
+(async function start() {
+  const path = location.pathname;
+  if (path === "/setup" || path === "/join") return joinScreen(path === "/setup" ? "setup" : "user");
+  try {
+    me = await api("GET", "/api/me");
+    main();
+  } catch (e) {
+    if (e.status !== 401) { render(el("p", { class: "err" }, e.message)); return; }
+    let setup = false;
+    try { setup = (await api("GET", "/api/hello")).setup; } catch { /* ignore */ }
+    if (setup) render(el("div", { class: "card" }, el("h1", {}, "camhub"), el("p", {}, "This camhub is not set up yet. Open the setup link printed in the server's log.")));
+    else loginScreen();
+  }
+})();

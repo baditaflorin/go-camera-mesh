@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"net/http"
@@ -58,5 +61,28 @@ func TestICEServersSendsOrigin(t *testing.T) {
 	// empty URL disables the fetch
 	if got := iceServers(context.Background(), "", "https://baditaflorin.github.io", discard()); len(got) != 1 {
 		t.Fatalf("empty url: %+v", got)
+	}
+}
+
+func TestWebhookSignature(t *testing.T) {
+	body := []byte(`{"type":"event"}`)
+	stamp, sig := sign("s3cret", 1700000000, body)
+	if stamp != "1700000000" {
+		t.Errorf("stamp %q", stamp)
+	}
+	m := hmac.New(sha256.New, []byte("s3cret"))
+	m.Write([]byte("1700000000." + string(body)))
+	if want := "sha256=" + hex.EncodeToString(m.Sum(nil)); sig != want {
+		t.Errorf("sig %q want %q", sig, want)
+	}
+	if _, other := sign("different", 1700000000, body); other == sig {
+		t.Error("secret ignored")
+	}
+}
+
+func TestCleanEnvDropsCamhubSecrets(t *testing.T) {
+	got := cleanEnv([]string{"PATH=/bin", "CAMHUB_WEBHOOK_SECRET=s", "CAMHUB_PASSWORD=p", "CAMHUB_ROOM=r"})
+	if len(got) != 2 || got[0] != "PATH=/bin" || got[1] != "CAMHUB_ROOM=r" {
+		t.Errorf("%v", got)
 	}
 }

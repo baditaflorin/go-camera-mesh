@@ -143,6 +143,13 @@ func (h *Hub) Handle(ch yproto.Change) []Envelope {
 	return out
 }
 
+// Forget drops a device without announcing that it went offline (it was replaced by a newer connection).
+func (h *Hub) Forget(clientID uint32) {
+	h.mu.Lock()
+	delete(h.devices, clientID)
+	h.mu.Unlock()
+}
+
 // Devices lists the online devices, sorted by name.
 func (h *Hub) Devices() []DeviceInfo {
 	h.mu.Lock()

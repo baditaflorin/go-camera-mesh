@@ -70,6 +70,13 @@ All but `/healthz` need `Authorization: Bearer <token>`; `-token` is required un
 `-listen` is a loopback address. Invite links contain the room id, which is the capability to
 join, so keep them as private as the token.
 
+## As a web service (`camhub serve`)
+
+`camhub serve -domain cams.example.org` runs camhub as one internet-facing program: its own HTTPS certificate,
+a login (owner and viewers), a dashboard, the camera page, phones over secure WebSockets, signed webhooks and an
+activity log. See [SERVER.md](SERVER.md) for the design and security model and [QUICKSTART.md](QUICKSTART.md) section 8 to set it up.
+After a new page build run `scripts/sync-page.sh` and commit `internal/server/web/node`.
+
 ## Build and test
 
 Anyone can run `go vet ./... && go test -race ./...` and `go build ./cmd/camhub`. The maintainer runs heavy Go jobs on a build server instead of a laptop:

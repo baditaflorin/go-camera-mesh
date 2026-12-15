@@ -191,6 +191,33 @@ rotation (to cut someone off, use `./camhub up -new` and a new password); and a 
 offline by someone who recorded the traffic, so use a long one. Older `camhub` versions and old pages can't
 join a room that has a password. Details: PROTOCOL.md, "Room password".
 
+## 8. Run it as a web service at your own domain (needs camhub v0.5.0 or newer)
+
+Everything above runs on your own computer. To have it always on, at an address like
+`https://cams.example.org`, run one program on a server. Several people can log in (the owner changes
+things, viewers only look), and phones connect from anywhere. No GitHub Pages and no relay servers are involved.
+
+You need: a server with a public address, and a domain name (an `A` record) pointing at it. Ports 80 and 443 must be free.
+
+```bash
+# on the server (Linux, amd64 shown; use camhub-linux-arm64 on ARM)
+curl -L -o camhub https://github.com/baditaflorin/go-camera-mesh/releases/latest/download/camhub-linux-amd64
+chmod +x camhub
+./camhub serve -domain cams.example.org -data ./camhub-data
+```
+
+The first start prints a one-time link, `https://cams.example.org/setup#...`. Open it, choose your name and a
+password (12 characters or more): you are the owner. Then:
+
+1. **Cameras** tab, **Add a phone**: give it a name, press *Make a link*, open the link on the phone (or scan the QR code). It works once and expires after 15 minutes. Tap *Start camera* on the phone.
+2. **People** tab: *Invite a person* makes a one-time link for a viewer (or another owner).
+3. **API tokens** tab: read-only keys for Home Assistant, n8n or scripts (`/api/stream`, `/api/events`, `/api/devices`).
+
+To keep it running: `deploy/camhub.service` (systemd) or the `Dockerfile` in this repository. Details, the security
+model and every route are in [SERVER.md](SERVER.md). Lost your password? Restart with `-owner-link` and open the link it prints.
+
+Try it on your own machine first, without a domain: `./camhub serve -listen 127.0.0.1:8080 -data ./camhub-data`, then open the setup link.
+
 ## If something doesn't work
 
 | what you see | what to do |

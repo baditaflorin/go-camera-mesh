@@ -189,20 +189,22 @@ function fakeCamera({ photoUrl, personX }) {
   if (!navigator.mediaDevices) Object.defineProperty(navigator, "mediaDevices", { value: md });
 }
 
-async function newPage(browser, link, { fake = true, label }) {
+async function newPage(browser, link, { fake = true, label, routePhoto = false }) {
   const ctx = await browser.newContext({ permissions: ["camera"], viewport: { width: 480, height: 900 } });
   if (fake) await ctx.addInitScript(fakeCamera, { photoUrl: `/__fx/person.jpg`, personX: PERSON_X });
   const page = await ctx.newPage();
   const errors = [];
+  const requests = [];
+  page.on("request", (r) => requests.push(r.url()));
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   // The TURN credential service only answers the deployed origin, so from 127.0.0.1 the browser logs a
   // CORS error and the page falls back to STUN. That is expected here, not a failure.
   const expected = (t) => /turn\.0docker\.com\/credentials|net::ERR_FAILED/.test(t);
   page.on("console", (m) => m.type() === "error" && !expected(m.text()) && errors.push(`console: ${m.text()}`));
   // the fixtures are served by the static server; a deployed page needs the photo from the same origin
-  if (process.env.PAGE_URL) await page.route("**/__fx/person.jpg", (r) => r.fulfill({ body: fs.readFileSync(path.join(FX_DIR, "person.jpg")), contentType: "image/jpeg" }));
+  if (process.env.PAGE_URL || routePhoto) await page.route("**/__fx/person.jpg", (r) => r.fulfill({ body: fs.readFileSync(path.join(FX_DIR, "person.jpg")), contentType: "image/jpeg" }));
   await page.goto(link);
-  return { ctx, page, errors, label };
+  return { ctx, page, errors, requests, label };
 }
 const scene = (p, s) => p.page.evaluate((s) => Object.assign(window.__scene, s), s);
 
@@ -378,8 +380,170 @@ async function consume(browser) {
   }
 }
 
+
+// camhub serve: real server (plain HTTP on loopback), real dashboard, real page in server mode.
+class Serve {
+  constructor(port) {
+    this.port = port;
+    this.base = `http://127.0.0.1:${port}`;
+    this.dir = fs.mkdtempSync(path.join(os.tmpdir(), "camhub-serve-"));
+    this.logLines = [];
+    this.setupLink = null;
+  }
+  async start() {
+    this.proc = spawn(HUB_BIN, ["serve", "-listen", `127.0.0.1:${this.port}`, "-data", this.dir], { env: { ...process.env } });
+    const onData = (buf) => {
+      for (const line of buf.toString().split("\n")) {
+        if (!line.trim()) continue;
+        this.logLines.push(line);
+        const m = line.match(/(http:\/\/\S+\/setup#\S+)/);
+        if (m && !this.setupLink) this.setupLink = m[1];
+      }
+    };
+    this.proc.stdout.on("data", onData);
+    this.proc.stderr.on("data", onData);
+    for (let i = 0; i < 100 && !this.setupLink; i++) await sleep(100);
+    if (!this.setupLink) throw new Error(`no setup link: ${this.logLines.slice(-5).join(" | ")}`);
+  }
+  stop() {
+    this.proc?.kill("SIGTERM");
+  }
+}
+
+const apiIn = (page, method, p, body) =>
+  page.evaluate(async ([method, p, body]) => {
+    const r = await fetch(p, { method, headers: { "X-CamHub": "1", ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    let j = null;
+    try { j = await r.json(); } catch {}
+    return { status: r.status, json: j };
+  }, [method, p, body]);
+
+async function waitFor(fn, ms, what) {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) {
+    last = await fn();
+    if (last) return last;
+    await sleep(300);
+  }
+  return null;
+}
+
+async function serve(browser) {
+  const S = "server";
+  const srv = new Serve(8810);
+  const PW = "correct horse battery staple";
+  const open = []; // contexts to close
+  let owner;
+  try {
+    await srv.start();
+    check(S, "setup link is printed on first start", true);
+
+    // the owner sets up the account in the dashboard
+    const octx = await browser.newContext({ viewport: { width: 900, height: 900 } });
+    open.push(octx);
+    owner = await octx.newPage();
+    const ownerErrors = [];
+    owner.on("console", (m) => m.type() === "error" && ownerErrors.push(m.text()));
+    owner.on("dialog", (d) => d.accept());
+    await owner.goto(srv.setupLink);
+    check(S, "setup token is removed from the address bar", !owner.url().includes("#"), owner.url());
+    await owner.fill("#name", "owner1");
+    await owner.fill("#password", PW);
+    await owner.getByRole("button", { name: "Create the owner account" }).click();
+    check(S, "owner account is created and the dashboard opens", !!(await owner.getByRole("heading", { name: "Cameras" }).waitFor({ timeout: 10_000 }).then(() => true, () => false)));
+    check(S, "the setup link works only once", (await fetch(`${srv.base}/api/setup`, { method: "POST", headers: { "X-CamHub": "1", "Content-Type": "application/json" }, body: JSON.stringify({ token: srv.setupLink.split("#")[1], name: "intruder", password: PW }) })).status === 403);
+
+    // without a login nothing is readable, and every response carries the security headers
+    const anon = await fetch(`${srv.base}/api/devices`);
+    check(S, "no login: the camera list is refused", anon.status === 401);
+    const pageRes = await fetch(`${srv.base}/mesh-camera-node/`);
+    const csp = pageRes.headers.get("content-security-policy") ?? "";
+    check(S, "the page is served with a strict CSP and nosniff", /default-src 'none'/.test(csp) && /wasm-unsafe-eval/.test(csp) && pageRes.headers.get("x-content-type-options") === "nosniff", csp);
+
+    // add a phone from the dashboard, open its link on a "phone" with the fake camera
+    await owner.fill("#pname", "kitchen");
+    await owner.getByRole("button", { name: "Make a link" }).click();
+    const link = await owner.locator(".link").first().innerText({ timeout: 10_000 });
+    check(S, "the dashboard makes a one-time phone link", /\/mesh-camera-node\/#enroll=/.test(link), link);
+    const phone = await newPage(browser, link, { label: S, routePhoto: true });
+    open.push(phone.ctx);
+    check(S, "enroll token is removed from the phone's address bar", !phone.page.url().includes("enroll="), phone.page.url());
+    const online = await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "kitchen" && d.online), 20_000);
+    check(S, "the phone enrolls and connects over the WebSocket", !!online);
+    await phone.page.getByText("Start camera", { exact: false }).first().click({ timeout: 10_000 });
+    const running = await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "kitchen" && d.status === "running"), 90_000);
+    check(S, "camera starts and the model loads (from this server)", !!running);
+    await scene(phone, { mode: "flat", level: 0.55 });
+    await phone.page.waitForTimeout(1500);
+    await scene(phone, { mode: "person", x: 0.7 });
+    const present = await waitFor(async () => (await apiIn(owner, "GET", "/api/events?limit=200")).json?.events?.find((e) => e.type === "event" && e.event?.type === "person_presence" && e.event?.state === "present" && e.device === "kitchen"), 40_000);
+    check(S, "a person in view: person_presence PRESENT reaches the server history", !!present);
+    await owner.getByRole("tab", { name: "Events" }).click();
+    check(S, "the dashboard lists the event", !!(await owner.getByText("person_presence present").first().waitFor({ timeout: 10_000 }).then(() => true, () => false)));
+    await owner.getByRole("tab", { name: "Cameras" }).click();
+
+    // nothing third-party was contacted by the phone page
+    const foreign = phone.requests.filter((u) => !u.startsWith(srv.base) && !u.startsWith("data:") && !u.startsWith("blob:"));
+    check(S, "the phone page contacts only this server", foreign.length === 0, foreign.slice(0, 5).join(", "));
+    check(S, "the phone page has no console or CSP errors", phone.errors.filter((e) => !/Failed to load resource/.test(e)).length === 0, phone.errors.slice(0, 3).join(" | "));
+
+    // closing the phone shows as offline within seconds, not after the mesh's 30 s timeout
+    const closedAt = Date.now();
+    await phone.ctx.close();
+    const offline = await waitFor(async () => (await apiIn(owner, "GET", "/api/events?limit=200")).json?.events?.find((e) => e.type === "device_offline" && e.device === "kitchen"), 12_000);
+    check(S, "closing the phone reports device_offline within seconds", !!offline && Date.now() - closedAt < 12_000, `${Date.now() - closedAt} ms`);
+
+    // revoking a phone cuts it off
+    await owner.fill("#pname", "hall");
+    await owner.getByRole("button", { name: "Make a link" }).click();
+    await owner.locator(".link").nth(1).waitFor({ timeout: 10_000 }).catch(() => {});
+    const links = await owner.locator(".link").allInnerTexts();
+    const hallLink = links.find((l) => /#enroll=/.test(l) && l !== link);
+    const phone2 = await newPage(browser, hallLink, { label: S, routePhoto: true });
+    open.push(phone2.ctx);
+    check(S, "a second phone connects", !!(await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "hall" && d.online), 20_000)));
+    const hall = (await apiIn(owner, "GET", "/api/devices")).json.devices.find((d) => d.name === "hall");
+    const del = await apiIn(owner, "DELETE", `/api/devices/${hall.id}`);
+    check(S, "the owner removes the phone", del.status === 200);
+    check(S, "the removed phone is told and stops", !!(await phone2.page.getByText(/removed|invalid/i).first().waitFor({ timeout: 12_000 }).then(() => true, () => false)));
+    check(S, "the removed phone is not reconnected (no longer listed online)", !!(await waitFor(async () => !(await apiIn(owner, "GET", "/api/devices")).json?.devices?.some((d) => d.name === "hall"), 5_000)));
+
+    // a viewer: sees cameras, cannot change anything
+    const inv = await apiIn(owner, "POST", "/api/user-invites", { role: "viewer" });
+    const vctx = await browser.newContext();
+    open.push(vctx);
+    const viewer = await vctx.newPage();
+    await viewer.goto(inv.json.link);
+    await viewer.fill("#name", "viewer1");
+    await viewer.fill("#password", PW);
+    await viewer.getByRole("button", { name: "Create my account" }).click();
+    check(S, "an invited viewer can join and see the cameras", !!(await viewer.getByRole("heading", { name: "Cameras" }).waitFor({ timeout: 10_000 }).then(() => true, () => false)));
+    check(S, "the viewer has no admin tabs or add-phone form", (await viewer.getByRole("tab", { name: "People" }).count()) === 0 && (await viewer.locator("#pname").count()) === 0);
+    const vp = await apiIn(viewer, "POST", "/api/device-invites", { name: "sneaky" });
+    const vu = await apiIn(viewer, "GET", "/api/users");
+    check(S, "the viewer is refused when changing things (403)", vp.status === 403 && vu.status === 403, `${vp.status} ${vu.status}`);
+    check(S, "the same invite link cannot be used twice", (await fetch(`${srv.base}/api/join`, { method: "POST", headers: { "X-CamHub": "1", "Content-Type": "application/json" }, body: JSON.stringify({ token: inv.json.link.split("#")[1], name: "viewer2", password: PW }) })).status === 403);
+
+    // a login from another site's form (no X-CamHub header) is refused
+    const csrf = await fetch(`${srv.base}/api/login`, { method: "POST", headers: { "Content-Type": "application/json", Origin: "https://evil.example" }, body: JSON.stringify({ name: "owner1", password: PW }) });
+    check(S, "a cross-site login attempt is refused", csrf.status === 403);
+    const audit = (await apiIn(owner, "GET", "/api/audit?limit=100")).json?.audit?.map((a) => a.action) ?? [];
+    check(S, "the activity log recorded setup, enrollment and removal", ["account_created", "device_enrolled", "device_revoked"].every((a) => audit.includes(a)), audit.join(","));
+    check(S, "the dashboard had no console errors", ownerErrors.filter((e) => !/status of 4\d\d|Failed to load resource/.test(e)).length === 0, ownerErrors.slice(0, 3).join(" | "));
+    await owner.screenshot({ path: path.join(OUT, "server-dashboard.png") });
+  } catch (e) {
+    check(S, "scenario ran", false, String(e?.stack ?? e));
+    await owner?.screenshot({ path: path.join(OUT, "server-failure.png") }).catch(() => {});
+  } finally {
+    for (const c of open) await c.close().catch(() => {});
+    fs.writeFileSync(path.join(OUT, "serve.log"), srv.logLines.join("\n"));
+    srv.stop();
+  }
+}
+
 // ---- main ------------------------------------------------------------------------------------
-const scenarios = { detection, password, consume };
+const scenarios = { detection, password, consume, serve };
 const server = process.env.PAGE_URL ? null : await startStatic();
 const browser = await chromium.launch({
   chromiumSandbox: false, // inside a container

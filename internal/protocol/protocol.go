@@ -265,9 +265,15 @@ func ParseDevice(state json.RawMessage) (d DeviceState, ok bool) {
 	d.Detail = clean(d.Detail, 120)
 	d.Caps = cleanList(d.Caps, 16, 32)
 	d.Unsupported = cleanList(d.Unsupported, 16, 32)
-	if len(d.Checks) > 16 {
-		d.Checks = d.Checks[:16]
+	// what a device reports about its checks is shown and forwarded, so it must be as clean as what an
+	// operator may assign: drop any check that would not validate (sizes, ids, characters)
+	valid := d.Checks[:0]
+	for _, c := range d.Checks {
+		if len(valid) < 16 && c.Validate() == nil {
+			valid = append(valid, c)
+		}
 	}
+	d.Checks = valid
 	if len(d.Events) > 32 {
 		d.Events = d.Events[len(d.Events)-32:]
 	}

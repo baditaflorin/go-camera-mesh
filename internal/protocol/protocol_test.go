@@ -174,3 +174,19 @@ func TestMakeLinkPassword(t *testing.T) {
 		t.Fatal("short password accepted")
 	}
 }
+
+func TestParseDeviceDropsInvalidReportedChecks(t *testing.T) {
+	raw := `{"cam":{"v":1,"role":"camera","name":"p","status":"running","checks":[
+	  {"id":"ok","type":"person_presence"},
+	  {"id":"bad id!","type":"motion"},
+	  {"id":"z","type":"zone","params":{"name":"<script>x</script>","x":0.1,"y":0.1,"w":0.2,"h":0.2}},
+	  {"id":"big","type":"motion","params":{"x":"` + strings.Repeat("a", 600) + `"}},
+	  {"id":"t","type":"telepathy"}]}}`
+	d, ok := ParseDevice([]byte(raw))
+	if !ok {
+		t.Fatal("refused")
+	}
+	if len(d.Checks) != 1 || d.Checks[0].ID != "ok" {
+		t.Errorf("kept %+v, want only the valid check", d.Checks)
+	}
+}

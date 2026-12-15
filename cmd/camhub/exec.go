@@ -101,7 +101,7 @@ func (x *execSink) run(ctx context.Context, e hub.Envelope) {
 	cctx, cancel := context.WithTimeout(ctx, x.timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "/bin/sh", "-c", x.command)
-	cmd.Env = append(os.Environ(), envFor(e)...)
+	cmd.Env = append(cleanEnv(os.Environ()), envFor(e)...)
 	cmd.Stdin = bytes.NewReader(append(body, '\n'))
 	cmd.Stdout, cmd.Stderr = x.stdout, x.stderr
 	killGroupOnCancel(cmd)
@@ -157,4 +157,17 @@ func envFor(e hub.Envelope) []string {
 		env = append(env, "CAMHUB_MS="+strconv.FormatInt(*ev.Ms, 10))
 	}
 	return env
+}
+
+// cleanEnv drops camhub's own secrets from what a command inherits: the command is user-written, but
+// there is no reason for it to hold the webhook secret or the room password.
+func cleanEnv(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, kv := range in {
+		if strings.HasPrefix(kv, "CAMHUB_WEBHOOK_SECRET=") || strings.HasPrefix(kv, "CAMHUB_PASSWORD=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }

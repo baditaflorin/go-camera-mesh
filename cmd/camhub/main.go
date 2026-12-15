@@ -12,6 +12,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -62,6 +67,8 @@ func main() {
 		err = cmdInvite(os.Args[2:])
 	case "watch":
 		err = runWatch(os.Args[2:], false)
+	case "serve":
+		err = runServe(os.Args[2:])
 	case "version", "-version", "--version":
 		fmt.Println("camhub", version)
 		return
@@ -84,6 +91,7 @@ func usage() {
   camhub up                  start here: shows a QR code for your phone, then prints what it sees
   camhub invite -name NAME   a join link + QR for another device (same room)
   camhub watch               join the room and print events as JSON lines (for scripts)
+  camhub serve -domain D     run as a web service at your own domain (accounts, dashboard, HTTPS): see SERVER.md
   camhub version
 
 Common options (up/invite):  -name NAME  -check SPEC (repeatable)  -sim  -new
@@ -441,6 +449,17 @@ type webhookSink struct {
 	filter eventFilter
 	client *http.Client
 	log    *slog.Logger
+	secret string // when set, every post is signed (see sign)
+}
+
+// sign returns the headers that let the receiver check a post came from this camhub:
+// X-CamHub-Timestamp (unix seconds) and X-CamHub-Signature: sha256=HMAC-SHA256(secret, timestamp + "." + body).
+func sign(secret string, ts int64, body []byte) (stamp, sig string) {
+	stamp = strconv.FormatInt(ts, 10)
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(stamp + "."))
+	m.Write(body)
+	return stamp, "sha256=" + hex.EncodeToString(m.Sum(nil))
 }
 
 func newWebhook(url string, only []string, log *slog.Logger) (*webhookSink, error) {
@@ -486,9 +505,18 @@ func (w *webhookSink) start(ctx context.Context, bus *hub.Bus) {
 
 func (w *webhookSink) post(ctx context.Context, e hub.Envelope) {
 	body, _ := json.Marshal(e)
+	var dbuf [12]byte
+	_, _ = rand.Read(dbuf[:])
+	delivery := hex.EncodeToString(dbuf[:])
 	for attempt := 1; attempt <= 3; attempt++ {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CamHub-Delivery", delivery) // the same for every retry of one event, so receivers can de-duplicate
+		if w.secret != "" {
+			stamp, sig := sign(w.secret, time.Now().Unix(), body)
+			req.Header.Set("X-CamHub-Timestamp", stamp)
+			req.Header.Set("X-CamHub-Signature", sig)
+		}
 		res, err := w.client.Do(req)
 		if err == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16))
@@ -497,6 +525,10 @@ func (w *webhookSink) post(ctx context.Context, e hub.Envelope) {
 				return
 			}
 			err = fmt.Errorf("status %d", res.StatusCode)
+		}
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // the URL may carry a secret (a webhook id): log what went wrong, not where
 		}
 		w.log.Warn("webhook failed", "attempt", attempt, "err", err)
 		select {
