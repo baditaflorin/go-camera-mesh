@@ -1,16 +1,28 @@
 #!/bin/sh
 # Install camhub as a systemd service on a Linux server (run as root):
 #   curl -fsSL https://raw.githubusercontent.com/baditaflorin/go-camera-mesh/main/deploy/install.sh | sudo sh -s -- cams.example.org
-# Behind your own nginx (it does the HTTPS; see deploy/nginx.conf), add --behind-proxy:
-#   ... | sudo sh -s -- cams.example.org --behind-proxy
+# Behind your own reverse proxy (it does the HTTPS; see deploy/nginx.conf), add --behind-proxy. By default camhub
+# listens on 127.0.0.1:8480 and trusts a proxy on the same machine; if the proxy is another machine, give the
+# address camhub listens on and the proxy's address, which is the only one whose X-Forwarded-For is believed:
+#   ... | sudo sh -s -- cams.example.org --behind-proxy --listen 10.0.0.5:8480 --trusted-proxy 10.0.0.2
 # Downloads the latest release for this machine, checks its SHA-256 against the release's SHA256SUMS,
 # installs /usr/local/bin/camhub and a locked-down service, and prints where to find the setup link.
 set -eu
 DOMAIN="${1:-}"
-MODE="${2:-}"
-case "$MODE" in ""|--behind-proxy) ;; *) echo "unknown option $MODE" >&2; exit 64;; esac
-if [ "$MODE" = --behind-proxy ]; then
-  RUN="serve -domain $DOMAIN -listen 127.0.0.1:8480 -data /var/lib/camhub"
+[ $# -gt 0 ] && shift
+PROXY=""; LISTEN="127.0.0.1:8480"; TRUST=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --behind-proxy) PROXY=1;;
+    --listen) LISTEN="${2:?--listen needs ADDR:PORT}"; shift;;
+    --trusted-proxy) TRUST="${2:?--trusted-proxy needs an address or CIDR}"; shift;;
+    *) echo "unknown option $1" >&2; exit 64;;
+  esac
+  shift
+done
+if [ -n "$PROXY" ]; then
+  RUN="serve -domain $DOMAIN -listen $LISTEN -data /var/lib/camhub"
+  [ -n "$TRUST" ] && RUN="$RUN -trusted-proxy $TRUST"
 else
   RUN="serve -domain $DOMAIN -data /var/lib/camhub"
 fi
@@ -64,6 +76,6 @@ echo
 echo "camhub is running for https://$DOMAIN"
 echo "The one-time setup link is in the log:  journalctl -u camhub | grep setup"
 if [ "$MODE" = --behind-proxy ]; then
-  echo "camhub listens on 127.0.0.1:8480. Now add the nginx site (deploy/nginx.conf in the repository, with your domain)"
-  echo "and its certificate, then reload nginx. Nothing in nginx was changed by this script."
+  echo "camhub listens on $LISTEN. Now make your proxy serve https://$DOMAIN to it (deploy/nginx.conf is an example)"
+  echo "and its certificate. Nothing in your proxy was changed by this script."
 fi
