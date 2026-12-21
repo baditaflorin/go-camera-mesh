@@ -75,7 +75,7 @@ systemctl enable --now camhub
 echo
 echo "camhub is running for https://$DOMAIN"
 echo "The one-time setup link is in the log:  journalctl -u camhub | grep setup"
-if [ "$MODE" = --behind-proxy ]; then
+if [ -n "$PROXY" ]; then
   echo "camhub listens on $LISTEN. Now make your proxy serve https://$DOMAIN to it (deploy/nginx.conf is an example)"
   echo "and its certificate. Nothing in your proxy was changed by this script."
 fi
