@@ -39,17 +39,19 @@ const (
 
 // Config describes one server.
 type Config struct {
-	Domain     string // set: HTTPS with an automatic certificate on HTTPSAddr (and HTTP redirect on HTTPAddr)
-	Email      string // optional contact address for the certificate authority
-	HTTPAddr   string // default :80
-	HTTPSAddr  string // default :443
-	Listen     string // set (and Domain empty): plain HTTP on this address, for local testing only
-	DataDir    string
-	Version    string
-	Log        *slog.Logger
-	PageFS     fs.FS // the camera page build; default: the one built into the program
-	DashFS     fs.FS // the dashboard; default: the one built into the program
-	LogHistory int   // events kept for /api/events (default 500)
+	Domain    string // set: HTTPS with an automatic certificate on HTTPSAddr (and HTTP redirect on HTTPAddr)
+	Email     string // optional contact address for the certificate authority
+	HTTPAddr  string // default :80
+	HTTPSAddr string // default :443
+	Listen    string // plain HTTP on this address: for local testing (Domain empty) or behind a reverse proxy that does the HTTPS (Domain set)
+	// TrustedProxies are the proxy addresses whose X-Forwarded-For is believed (behind-a-proxy mode only).
+	TrustedProxies []netip.Prefix
+	DataDir        string
+	Version        string
+	Log            *slog.Logger
+	PageFS         fs.FS // the camera page build; default: the one built into the program
+	DashFS         fs.FS // the dashboard; default: the one built into the program
+	LogHistory     int   // events kept for /api/events (default 500)
 }
 
 // Server holds the state of a running service.
@@ -135,7 +137,52 @@ func markServerMode(html []byte) []byte {
 	return append([]byte(marker), html...)
 }
 
+// tls: people reach the service over HTTPS (ours, or a proxy's in front of us).
 func (s *Server) tls() bool { return s.cfg.Domain != "" }
+
+// proxied: a reverse proxy terminates HTTPS and talks plain HTTP to us.
+func (s *Server) proxied() bool { return s.cfg.Domain != "" && s.cfg.Listen != "" }
+
+// ip is the address of the person behind a request. Behind a trusted proxy that is the nearest
+// X-Forwarded-For entry the proxy itself did not vouch for (so a client cannot choose its own address);
+// otherwise it is the connection's address, and forwarding headers are ignored.
+func (s *Server) ip(r *http.Request) string {
+	direct := clientIP(r)
+	if !s.proxied() || len(s.cfg.TrustedProxies) == 0 {
+		return direct
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil || !s.trusted(a.Unmap()) {
+		return direct
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		h, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			return direct // a malformed chain is not believed
+		}
+		h = h.Unmap()
+		if s.trusted(h) {
+			continue
+		}
+		fake := &http.Request{RemoteAddr: net.JoinHostPort(h.String(), "0")}
+		return clientIP(fake)
+	}
+	return direct
+}
+
+func (s *Server) trusted(a netip.Addr) bool {
+	for _, p := range s.cfg.TrustedProxies {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
 
 // baseURL is how a person reaches this server, for the links it makes.
 func (s *Server) baseURL(r *http.Request) string {
@@ -203,7 +250,7 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		h.Set("Content-Security-Policy", s.csp(strings.HasPrefix(r.URL.Path, PagePath)))
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
-			if !s.requests.allow(clientIP(r)) {
+			if !s.requests.allow(s.ip(r)) {
 				w.Header().Set("Retry-After", "1")
 				writeErr(w, http.StatusTooManyRequests, "slow down")
 				return
@@ -322,6 +369,10 @@ func (s *Server) Run(ctx context.Context) error {
 		return srv
 	}
 	switch {
+	case s.proxied():
+		srv := mk(s.cfg.Listen, handler)
+		go func() { errc <- s.serve(srv, false) }()
+		s.log.Info("serving behind a reverse proxy", "domain", s.cfg.Domain, "listen", s.cfg.Listen)
 	case s.cfg.Domain != "":
 		httpsAddr, httpAddr := orDefault(s.cfg.HTTPSAddr, ":443"), orDefault(s.cfg.HTTPAddr, ":80")
 		m := &autocert.Manager{

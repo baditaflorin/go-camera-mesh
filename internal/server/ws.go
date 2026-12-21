@@ -50,7 +50,7 @@ func (d *devConn) send(ctx context.Context, v any) error {
 
 // wsDevice is the phone's socket: hello, then states in, assignments out.
 func (s *Server) wsDevice(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := s.ip(r)
 	if !s.requests.allow("ws:" + ip) {
 		w.Header().Set("Retry-After", "1")
 		writeErr(w, http.StatusTooManyRequests, "slow down")

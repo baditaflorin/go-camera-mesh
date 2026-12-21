@@ -84,7 +84,7 @@ func (s *Server) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	ip := clientIP(r)
+	ip := s.ip(r)
 	// Every attempt is counted before the slow password check, so a burst of parallel guesses cannot
 	// slip through. A good login gives the charge back. The per-account key exists only for names that
 	// can be accounts (ASCII), so look-alike spellings cannot get a throttle key of their own.
@@ -128,7 +128,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, c who) {
 		s.Store.EndSession(ck.Value)
 	}
 	s.clearSession(w)
-	s.audit.Log(c.user.Name, clientIP(r), "logout", "")
+	s.audit.Log(c.user.Name, s.ip(r), "logout", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -139,7 +139,7 @@ func (s *Server) join(kind string) http.HandlerFunc {
 		if !readJSON(w, r, &in) {
 			return
 		}
-		ip := clientIP(r)
+		ip := s.ip(r)
 		if wait, ok := s.login.take("ip:" + ip); !ok {
 			throttled(w, wait)
 			return
@@ -171,7 +171,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	ip := clientIP(r)
+	ip := s.ip(r)
 	if wait, ok := s.devFail.take("ip:" + ip); !ok {
 		throttled(w, wait)
 		return
@@ -347,7 +347,7 @@ func (s *Server) deviceInvite(w http.ResponseWriter, r *http.Request, c who) {
 		storeErr(w, err)
 		return
 	}
-	s.audit.Log(c.user.Name, clientIP(r), "device_invite", in.Name)
+	s.audit.Log(c.user.Name, s.ip(r), "device_invite", in.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"link": s.baseURL(r) + PagePath + "#enroll=" + tok, "expires": exp})
 }
 
@@ -364,7 +364,7 @@ func (s *Server) setChecks(w http.ResponseWriter, r *http.Request, c who) {
 		return
 	}
 	s.pushChecks(d)
-	s.audit.Log(c.user.Name, clientIP(r), "device_checks", d.Name)
+	s.audit.Log(c.user.Name, s.ip(r), "device_checks", d.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rev": d.Rev})
 }
 
@@ -380,7 +380,7 @@ func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request, c who) {
 		return
 	}
 	s.kickDevice(id)
-	s.audit.Log(c.user.Name, clientIP(r), "device_revoked", d.Name)
+	s.audit.Log(c.user.Name, s.ip(r), "device_revoked", d.Name)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -405,7 +405,7 @@ func (s *Server) userInvite(w http.ResponseWriter, r *http.Request, c who) {
 		storeErr(w, err)
 		return
 	}
-	s.audit.Log(c.user.Name, clientIP(r), "user_invite", string(in.Role))
+	s.audit.Log(c.user.Name, s.ip(r), "user_invite", string(in.Role))
 	writeJSON(w, http.StatusOK, map[string]any{"link": s.baseURL(r) + "/join#" + tok, "expires": exp})
 }
 
@@ -427,7 +427,7 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request, c who) {
 	if *in.Disabled {
 		action = "user_disabled"
 	}
-	s.audit.Log(c.user.Name, clientIP(r), action, s.userName(id))
+	s.audit.Log(c.user.Name, s.ip(r), action, s.userName(id))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -447,7 +447,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, c who) {
 		storeErr(w, err)
 		return
 	}
-	s.audit.Log(c.user.Name, clientIP(r), "user_deleted", name)
+	s.audit.Log(c.user.Name, s.ip(r), "user_deleted", name)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -471,7 +471,7 @@ func (s *Server) newToken(w http.ResponseWriter, r *http.Request, c who) {
 		storeErr(w, err)
 		return
 	}
-	s.audit.Log(c.user.Name, clientIP(r), "token_created", t.Name)
+	s.audit.Log(c.user.Name, s.ip(r), "token_created", t.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"id": t.ID, "name": t.Name, "token": secret})
 }
 
@@ -480,7 +480,7 @@ func (s *Server) deleteToken(w http.ResponseWriter, r *http.Request, c who) {
 		storeErr(w, err)
 		return
 	}
-	s.audit.Log(c.user.Name, clientIP(r), "token_deleted", r.PathValue("id"))
+	s.audit.Log(c.user.Name, s.ip(r), "token_deleted", r.PathValue("id"))
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

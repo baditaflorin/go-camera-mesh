@@ -18,8 +18,8 @@ In: owner and viewer accounts, password login, one-time invites for people and f
 keys with revocation, live dashboard, event history, read-only API tokens, signed webhooks, audit log.
 Left out on purpose: passkeys and TOTP, email, self-registration, more than two roles, an automation
 rule engine, a database (one private JSON file is enough for a household), several hubs behind one domain.
-Not trusted on purpose: `X-Forwarded-For` and similar headers (the address used for throttling is the
-connection's own), so run camhub directly on the ports, not behind a proxy, in Phase 1.
+`X-Forwarded-For` is believed only in the behind-a-proxy mode below, and only from the proxy addresses you
+list; everywhere else the address used for throttling is the connection's own.
 
 ## Who can do what
 
@@ -133,6 +133,21 @@ should be a conscious choice. Read-only API tokens let Home Assistant, n8n and s
 
 `state.json` (users, hashed secrets, devices, invites, tokens; plain JSON, not SQLite), `events.jsonl` (history, rotated at 20 MB),
 `audit.log` (logins, enrollments, revocations, changes: time, actor, address, action, target), `autocert/`.
+
+## Behind your own nginx (or another reverse proxy)
+
+If ports 80 and 443 already belong to a proxy, run camhub on localhost and let the proxy do the HTTPS:
+
+```bash
+camhub serve -domain cams.example.org -listen 127.0.0.1:8480 -data /var/lib/camhub
+```
+
+`deploy/nginx.conf` is the matching nginx site (WebSocket upgrade, no buffering of the live feed, timeouts longer
+than camhub's pings, `X-Forwarded-For $remote_addr`). Everything else is as above: the people still see an https
+site, cookies are `__Host-` and `Secure`, links name the https domain, and the Host check, HSTS and CSP apply.
+`-trusted-proxy` (default `127.0.0.1,::1`) lists the proxy addresses whose `X-Forwarded-For` is believed; the
+nearest entry the proxy did not vouch for is taken as the visitor, so a visitor cannot choose their own address.
+`e2e/nginx-check.sh` runs this setup against a real nginx.
 
 ## Deploying
 

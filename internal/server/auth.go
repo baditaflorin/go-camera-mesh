@@ -51,7 +51,7 @@ func (s *Server) identify(r *http.Request, allowToken bool) (who, bool) {
 	}
 	if allowToken {
 		if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
-			ip := clientIP(r)
+			ip := s.ip(r)
 			if _, ok := s.login.take("ip:" + ip); !ok {
 				return who{}, false
 			}

@@ -216,6 +216,8 @@ password (12 characters or more): you are the owner. Then:
 To keep it running: `deploy/camhub.service` (systemd) or the `Dockerfile` in this repository. Details, the security
 model and every route are in [SERVER.md](SERVER.md). Lost your password? Restart with `-owner-link` and open the link it prints.
 
+Already have nginx on ports 80/443? Run `camhub serve -domain cams.example.org -listen 127.0.0.1:8480` and add `deploy/nginx.conf` (see SERVER.md, "Behind your own nginx").
+
 Try it on your own machine first, without a domain: `./camhub serve -listen 127.0.0.1:8080 -data ./camhub-data`, then open the setup link.
 
 ## If something doesn't work

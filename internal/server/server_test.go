@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -843,5 +844,59 @@ func TestPendingSocketsPerAddressAreCapped(t *testing.T) {
 	}
 	if len(conns) > maxPendingIP || refused < 3 {
 		t.Errorf("%d silent sockets held, %d refused (cap %d)", len(conns), refused, maxPendingIP)
+	}
+}
+
+func TestClientAddressBehindProxy(t *testing.T) {
+	mk := func(trusted string) *Server {
+		cfg := Config{Domain: "cams.example.org", Listen: "127.0.0.1:0", DataDir: t.TempDir(), PageFS: fstest.MapFS{"index.html": {Data: []byte("<head></head>")}}}
+		for _, p := range strings.Split(trusted, ",") {
+			if p != "" {
+				cfg.TrustedProxies = append(cfg.TrustedProxies, netip.MustParsePrefix(p))
+			}
+		}
+		s, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	req := func(remote string, xff ...string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		for _, v := range xff {
+			r.Header.Add("X-Forwarded-For", v)
+		}
+		return r
+	}
+	s := mk("127.0.0.1/32")
+	for name, c := range map[string]struct {
+		r    *http.Request
+		want string
+	}{
+		"the proxy vouches for the client":                 {req("127.0.0.1:5", "203.0.113.9"), "203.0.113.9"},
+		"a client cannot prepend its own address":          {req("127.0.0.1:5", "6.6.6.6, 203.0.113.9"), "203.0.113.9"},
+		"a client of an untrusted address is not believed": {req("198.51.100.4:5", "6.6.6.6"), "198.51.100.4"},
+		"no header: the proxy itself":                      {req("127.0.0.1:5"), "127.0.0.1"},
+		"a garbled chain is not believed":                  {req("127.0.0.1:5", "not-an-ip"), "127.0.0.1"},
+		"ipv6 clients count as their /64":                  {req("127.0.0.1:5", "2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64"},
+		"a trusted hop in the chain is skipped":            {req("127.0.0.1:5", "203.0.113.9, 127.0.0.1"), "203.0.113.9"},
+	} {
+		if got := s.ip(c.r); got != c.want {
+			t.Errorf("%s: got %s, want %s", name, got, c.want)
+		}
+	}
+	// no trusted proxies configured: forwarding headers are never believed
+	s2 := mk("")
+	if got := s2.ip(req("127.0.0.1:5", "203.0.113.9")); got != "127.0.0.1" {
+		t.Errorf("untrusted setup believed a header: %s", got)
+	}
+	// plain-HTTP testing mode (no domain): headers ignored even if a proxy list were given
+	s3, _ := New(Config{Listen: "127.0.0.1:0", DataDir: t.TempDir(), PageFS: fstest.MapFS{"index.html": {Data: []byte("<head></head>")}}, TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}})
+	if got := s3.ip(req("127.0.0.1:5", "203.0.113.9")); got != "127.0.0.1" {
+		t.Errorf("test mode believed a header: %s", got)
+	}
+	if !s.proxied() || !s.tls() {
+		t.Error("proxy mode should count as HTTPS to the people")
 	}
 }
