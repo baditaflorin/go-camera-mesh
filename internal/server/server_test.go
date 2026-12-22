@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -898,5 +899,46 @@ func TestClientAddressBehindProxy(t *testing.T) {
 	}
 	if !s.proxied() || !s.tls() {
 		t.Error("proxy mode should count as HTTPS to the people")
+	}
+}
+
+// A new server has nothing to list; the dashboard calls .slice() and .map() on these, so null breaks a view.
+func TestFreshServerListsAreNeverNull(t *testing.T) {
+	e := newEnv(t)
+	owner := e.owner()
+	for path, key := range map[string]string{"/api/events": "events", "/api/devices": "devices", "/api/tokens": "tokens", "/api/users": "users", "/api/audit": "audit"} {
+		r := e.do("GET", path, nil, owner, nil)
+		var got map[string]any
+		r.json(&got)
+		if _, ok := got[key].([]any); r.code != 200 || !ok {
+			t.Errorf("%s: %d %s: %q must be a list", path, r.code, r.body, key)
+		}
+	}
+}
+
+func TestDashboardDeepLinks(t *testing.T) {
+	e := newEnv(t)
+	js, err := fs.ReadFile(e.s.cfg.DashFS, "app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dashViews) == 0 {
+		t.Fatal("no views")
+	}
+	for path := range dashViews {
+		if r := e.do("GET", path, nil, nil, nil); r.code != 200 || !strings.Contains(string(r.body), "app.js") {
+			t.Errorf("%s: %d %s", path, r.code, r.body)
+		}
+		if !strings.Contains(string(js), `path: "`+path+`"`) {
+			t.Errorf("app.js has no view at %s", path)
+		}
+	}
+	if n := strings.Count(string(js), `path: "/`); n != len(dashViews) {
+		t.Errorf("app.js has %d views, the server serves %d", n, len(dashViews))
+	}
+	for _, path := range []string{"/nope", "/events/x", "/api"} {
+		if r := e.do("GET", path, nil, nil, nil); r.code == 200 {
+			t.Errorf("%s should not serve the dashboard", path)
+		}
 	}
 }

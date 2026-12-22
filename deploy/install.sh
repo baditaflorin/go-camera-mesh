@@ -71,7 +71,8 @@ RestartSec=3
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now camhub
+systemctl enable camhub
+systemctl restart camhub # also upgrades: a running service takes the new program only when restarted
 echo
 echo "camhub is running for https://$DOMAIN"
 echo "The one-time setup link is in the log:  journalctl -u camhub | grep setup"

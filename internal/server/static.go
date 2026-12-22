@@ -85,17 +85,21 @@ func (s *Server) pageHandler() http.Handler {
 	})
 }
 
-// dashHandler serves the dashboard: one page for /, /setup and /join, plus its script and style.
+// dashViews are the dashboard's deep links, one per view (app.js has the same list).
+var dashViews = map[string]bool{"/cameras": true, "/events": true, "/people": true, "/tokens": true, "/activity": true}
+
+// dashHandler serves the dashboard: one page for /, /setup, /join and each view's own address, plus its
+// script and style.
 func (s *Server) dashHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		switch r.URL.Path {
-		case "/", "/setup", "/join":
+		switch p := r.URL.Path; {
+		case p == "/" || p == "/setup" || p == "/join" || dashViews[p]:
 			serveFile(w, r, s.cfg.DashFS, "index.html")
-		case "/app.js", "/app.css":
+		case p == "/app.js" || p == "/app.css":
 			serveFile(w, r, s.cfg.DashFS, strings.TrimPrefix(r.URL.Path, "/"))
 		default:
 			http.NotFound(w, r)

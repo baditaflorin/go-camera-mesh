@@ -143,5 +143,5 @@ func (h *History) Recent(limit int) []hub.Envelope {
 	if limit <= 0 || limit > len(h.ring) {
 		limit = len(h.ring)
 	}
-	return append([]hub.Envelope(nil), h.ring[len(h.ring)-limit:]...)
+	return append([]hub.Envelope{}, h.ring[len(h.ring)-limit:]...) // never nil: the API sends [] and not null
 }

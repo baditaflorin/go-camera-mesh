@@ -134,6 +134,12 @@ should be a conscious choice. Read-only API tokens let Home Assistant, n8n and s
 `state.json` (users, hashed secrets, devices, invites, tokens; plain JSON, not SQLite), `events.jsonl` (history, rotated at 20 MB),
 `audit.log` (logins, enrollments, revocations, changes: time, actor, address, action, target), `autocert/`.
 
+## Dashboard addresses
+
+Each view has its own address, so it can be bookmarked, shared, reloaded and reached with back and forward:
+`/cameras`, `/events`, `/people`, `/tokens`, `/activity` (`/` is the cameras). Without a login the address is kept
+and the view opens after signing in; an owner-only address shows a viewer the cameras.
+
 ## Behind your own nginx (or another reverse proxy)
 
 If ports 80 and 443 already belong to a proxy, run camhub on localhost and let the proxy do the HTTPS:

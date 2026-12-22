@@ -4,8 +4,18 @@
 
 const app = document.getElementById("app");
 let me = null;
-let tab = "cameras";
 let stream = null;
+let shown = 0; // counts the views drawn: a slow load must not touch a view the person has left
+
+// Every view has its own address, so it can be bookmarked, shared, reloaded and reached with back and
+// forward. The server serves this page at each of these paths (dashViews in static.go).
+const VIEWS = [
+  { path: "/cameras", label: "Cameras", load: cameras },
+  { path: "/events", label: "Events", load: events },
+  { path: "/people", label: "People", load: people, owner: true },
+  { path: "/tokens", label: "API tokens", load: tokens, owner: true },
+  { path: "/activity", label: "Activity log", load: audit, owner: true },
+];
 
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
@@ -41,6 +51,7 @@ const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour12: false });
 const when = (iso) => new Date(iso).toLocaleString([], { hour12: false });
 
 function render(...nodes) {
+  shown++;
   if (stream) { stream.close(); stream = null; }
   app.replaceChildren(...nodes);
 }
@@ -87,7 +98,7 @@ function joinScreen(kind) {
     { id: "password", label: "Password (at least 12 characters)", type: "password", autocomplete: "new-password", min: 12, max: 128 },
   ], first ? "Create the owner account" : "Create my account", async (v) => {
     me = await api("POST", first ? "/api/setup" : "/api/join", { token, name: v.name, password: v.password });
-    history.replaceState(null, "", "/");
+    history.replaceState(null, "", "/cameras");
     main();
   }, first ? "You are the owner: you can add phones and people." : "You were invited to look at the cameras."));
 }
@@ -101,23 +112,41 @@ function header() {
       el("button", { onclick: async () => { try { await api("POST", "/api/logout"); } catch { /* already gone */ } me = null; loginScreen(); } }, "Log out")));
 }
 
-function tabsBar() {
-  const names = [["cameras", "Cameras"], ["events", "Events"]];
-  if (me.role === "owner") names.push(["people", "People"], ["tokens", "API tokens"], ["audit", "Activity log"]);
-  return el("div", { class: "tabs", role: "tablist" }, names.map(([k, label]) =>
-    el("button", { role: "tab", "aria-pressed": String(tab === k), onclick: () => { tab = k; main(); } }, label)));
+// The view named by the address; "/" and views this person may not open show the cameras.
+function currentView() {
+  const allowed = (v) => !v.owner || me.role === "owner";
+  const v = VIEWS.find((x) => x.path === location.pathname && allowed(x));
+  if (v) return v;
+  history.replaceState(null, "", VIEWS[0].path);
+  return VIEWS[0];
+}
+
+function tabsBar(view) {
+  return el("nav", { class: "tabs", role: "tablist" }, VIEWS.filter((v) => !v.owner || me.role === "owner").map((v) =>
+    el("a", { role: "tab", class: "btn", href: v.path, "aria-selected": String(v === view), onclick: (e) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // open in a new tab
+      e.preventDefault();
+      if (location.pathname !== v.path) history.pushState(null, "", v.path);
+      main();
+    } }, v.label)));
 }
 
 async function main() {
+  const view = currentView();
+  document.title = `${view.label} · camhub`;
   const body = el("div", {});
-  render(el("div", {}, header(), tabsBar(), body));
+  render(el("div", {}, header(), tabsBar(view), body));
+  const mine = shown;
   try {
-    await ({ cameras, events, people, tokens, audit }[tab])(body);
+    await view.load(body, () => mine === shown);
   } catch (e) {
+    if (mine !== shown) return;
     if (e.status === 401) { me = null; loginScreen(); return; }
     body.replaceChildren(el("p", { class: "err" }, e.message));
   }
 }
+
+window.addEventListener("popstate", () => { if (me) main(); });
 
 const PRESETS = {
   presence: ["Person present or not", [{ id: "presence", type: "person_presence" }]],
@@ -138,7 +167,7 @@ function stateLine(d) {
   return bits.join(" · ");
 }
 
-async function cameras(body) {
+async function cameras(body, current) {
   const owner = me.role === "owner";
   const box = el("div", {});
   const load = async () => {
@@ -156,6 +185,7 @@ async function cameras(body) {
     box.replaceChildren(...(cards.length ? cards : [el("p", { class: "muted" }, owner ? "No phone yet. Add one below." : "No cameras yet.")]));
   };
   await load();
+  if (!current()) return;
   body.append(el("h2", {}, "Cameras"), box);
   if (owner) body.append(addPhone());
   // keep the list current: any event or device change refreshes it
@@ -190,17 +220,19 @@ function addPhone() {
     err, el("div", { class: "row" }, el("button", { class: "primary", type: "submit" }, "Make a link")), out);
 }
 
-async function events(body) {
+async function events(body, current) {
   const { events: past } = await api("GET", "/api/events?limit=100");
+  if (!current()) return;
   const list = el("ul", { class: "list", "aria-live": "polite" });
+  const none = el("p", { class: "muted" }, "Nothing has happened yet.");
   const add = (e, top) => {
+    none.remove();
     const text = e.type === "event" && e.event ? `${e.event.type} ${e.event.state}${e.label ? ` (${e.label})` : ""}` : e.type.replace("_", " ");
     const li = el("li", {}, el("span", {}, `${clock(e.t)} · ${e.device}`), el("strong", {}, text));
     top ? list.prepend(li) : list.append(li);
   };
-  past.slice().reverse().forEach((e) => add(e, false));
-  body.append(el("h2", {}, "Events"), el("div", { class: "card" }, list));
-  if (stream) stream.close();
+  body.append(el("h2", {}, "Events"), el("div", { class: "card" }, none, list));
+  (past || []).slice().reverse().forEach((e) => add(e, false));
   stream = new EventSource("/api/stream");
   for (const type of ["event", "device_online", "device_offline", "device_status"]) {
     stream.addEventListener(type, (m) => { try { add(JSON.parse(m.data), true); } catch { /* skip */ } });

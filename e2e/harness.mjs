@@ -429,6 +429,17 @@ async function waitFor(fn, ms, what) {
   return null;
 }
 
+// Every dashboard view has its own address. [tab label, path, heading]
+const VIEWS = [["Events", "/events", "Events"], ["People", "/people", "People"], ["API tokens", "/tokens", "API tokens"], ["Activity log", "/activity", "Activity log"], ["Cameras", "/cameras", "Cameras"]];
+
+// What a view looks like once loaded: its heading, the selected tab, the address, and no error text.
+async function viewState(page, label, heading) {
+  const ok = await page.getByRole("heading", { name: heading, exact: true }).first().waitFor({ timeout: 8_000 }).then(() => true, () => false);
+  const selected = await page.getByRole("tab", { name: label, exact: true }).getAttribute("aria-selected").catch(() => null);
+  const errors = (await page.locator("#app .err").allInnerTexts()).map((t) => t.trim()).filter(Boolean);
+  return { ok: ok && selected === "true" && errors.length === 0, detail: `heading=${ok} selected=${selected} errors=${errors.join(";")} url=${new URL(page.url()).pathname}` };
+}
+
 async function serve(browser) {
   const S = "server";
   const srv = new Serve(8810);
@@ -445,6 +456,7 @@ async function serve(browser) {
     owner = await octx.newPage();
     const ownerErrors = [];
     owner.on("console", (m) => m.type() === "error" && ownerErrors.push(m.text()));
+    owner.on("pageerror", (e) => ownerErrors.push(String(e)));
     owner.on("dialog", (d) => d.accept());
     await owner.goto(srv.setupLink);
     check(S, "setup token is removed from the address bar", !owner.url().includes("#"), owner.url());
@@ -453,6 +465,40 @@ async function serve(browser) {
     await owner.getByRole("button", { name: "Create the owner account" }).click();
     check(S, "owner account is created and the dashboard opens", !!(await owner.getByRole("heading", { name: "Cameras" }).waitFor({ timeout: 10_000 }).then(() => true, () => false)));
     check(S, "the setup link works only once", (await fetch(`${srv.base}/api/setup`, { method: "POST", headers: { "X-CamHub": "1", "Content-Type": "application/json" }, body: JSON.stringify({ token: srv.setupLink.split("#")[1], name: "intruder", password: PW }) })).status === 403);
+
+    // a brand-new server has nothing to list: every view must still open (this is where null lists break pages)
+    for (const [label, p, heading] of VIEWS) {
+      await owner.getByRole("tab", { name: label, exact: true }).click({ timeout: 5_000 });
+      const v = await viewState(owner, label, heading);
+      check(S, `fresh server: the ${label} view opens from its tab`, v.ok && new URL(owner.url()).pathname === p, v.detail);
+    }
+    // deep links: each address opens its view directly, survives a reload, and works with back/forward
+    for (const [label, p, heading] of VIEWS) {
+      await owner.goto(srv.base + p);
+      const v = await viewState(owner, label, heading);
+      await owner.reload();
+      const again = await viewState(owner, label, heading);
+      check(S, `deep link ${p} opens ${label}, also after a reload`, v.ok && again.ok && new URL(owner.url()).pathname === p, `${v.detail} | ${again.detail}`);
+    }
+    await owner.goto(srv.base + "/");
+    await owner.getByRole("tab", { name: "Events", exact: true }).click();
+    await owner.getByRole("tab", { name: "People", exact: true }).click();
+    await owner.goBack();
+    const back = await viewState(owner, "Events", "Events");
+    await owner.goForward();
+    const fwd = await viewState(owner, "People", "People");
+    check(S, "the browser's back and forward buttons move between views", back.ok && fwd.ok, `${back.detail} | ${fwd.detail}`);
+    const actx = await browser.newContext();
+    open.push(actx);
+    const anonPage = await actx.newPage();
+    await anonPage.goto(srv.base + "/events");
+    await anonPage.fill("#name", "owner1");
+    await anonPage.fill("#password", PW);
+    await anonPage.getByRole("button", { name: "Log in" }).click();
+    const after = await viewState(anonPage, "Events", "Events");
+    check(S, "a deep link asks for the login, then opens that view", after.ok && new URL(anonPage.url()).pathname === "/events", after.detail);
+    check(S, "an unknown address is a 404", (await fetch(`${srv.base}/nope`)).status === 404);
+    await owner.goto(srv.base + "/");
 
     // without a login nothing is readable, and every response carries the security headers
     const anon = await fetch(`${srv.base}/api/devices`);
@@ -520,6 +566,12 @@ async function serve(browser) {
     await viewer.getByRole("button", { name: "Create my account" }).click();
     check(S, "an invited viewer can join and see the cameras", !!(await viewer.getByRole("heading", { name: "Cameras" }).waitFor({ timeout: 10_000 }).then(() => true, () => false)));
     check(S, "the viewer has no admin tabs or add-phone form", (await viewer.getByRole("tab", { name: "People" }).count()) === 0 && (await viewer.locator("#pname").count()) === 0);
+    await viewer.goto(srv.base + "/events");
+    const vev = await viewState(viewer, "Events", "Events");
+    check(S, "the viewer can open the Events deep link", vev.ok, vev.detail);
+    await viewer.goto(srv.base + "/people");
+    const vpp = await viewState(viewer, "Cameras", "Cameras");
+    check(S, "an owner-only address shows a viewer the cameras instead", vpp.ok && new URL(viewer.url()).pathname === "/cameras", vpp.detail);
     const vp = await apiIn(viewer, "POST", "/api/device-invites", { name: "sneaky" });
     const vu = await apiIn(viewer, "GET", "/api/users");
     check(S, "the viewer is refused when changing things (403)", vp.status === 403 && vu.status === 403, `${vp.status} ${vu.status}`);
@@ -547,7 +599,7 @@ const scenarios = { detection, password, consume, serve };
 const server = process.env.PAGE_URL ? null : await startStatic();
 const browser = await chromium.launch({
   chromiumSandbox: false, // inside a container
-  args: ["--disable-features=WebRtcHideLocalIpsWithMdns", "--autoplay-policy=no-user-gesture-required", "--use-fake-ui-for-media-stream"],
+  args: ["--disable-dev-shm-usage", "--disable-features=WebRtcHideLocalIpsWithMdns", "--autoplay-policy=no-user-gesture-required", "--use-fake-ui-for-media-stream"],
 });
 log(`page: ${PAGE_URL}`);
 for (const [name, fn] of Object.entries(scenarios)) {
