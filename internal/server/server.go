@@ -44,6 +44,8 @@ type Config struct {
 	HTTPAddr  string // default :80
 	HTTPSAddr string // default :443
 	Listen    string // plain HTTP on this address: for local testing (Domain empty) or behind a reverse proxy that does the HTTPS (Domain set)
+	// AlertAfter: how long a camera that was watching may be quiet before camera_lost (default 1 minute).
+	AlertAfter time.Duration
 	// TrustedProxies are the proxy addresses whose X-Forwarded-For is believed (behind-a-proxy mode only).
 	TrustedProxies []netip.Prefix
 	DataDir        string
@@ -63,6 +65,7 @@ type Server struct {
 	Bus     *hub.Bus
 	audit   *Audit
 	history *History
+	watch   *watcher
 	now     func() time.Time
 
 	login    *failLimiter // wrong passwords and tokens, per address
@@ -94,6 +97,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.DashFS == nil {
 		cfg.DashFS = embeddedDashboard()
 	}
+	if cfg.AlertAfter <= 0 {
+		cfg.AlertAfter = defaultAlertAfter
+	}
 	if cfg.LogHistory <= 0 {
 		cfg.LogHistory = 500
 	}
@@ -103,6 +109,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, log: cfg.Log, Store: st, Hub: hub.New(), Bus: hub.NewBus(), now: time.Now, devs: map[string]*devConn{}, streamBy: map[string]int{}, pendingBy: map[string]int{}}
 	s.streamCheck = 15 * time.Second
+	s.watch = newWatcher()
 	s.audit = OpenAudit(cfg.DataDir)
 	s.history = OpenHistory(cfg.DataDir, cfg.LogHistory)
 	s.login = newFailLimiter(s.clock)
@@ -360,6 +367,7 @@ func originOK(r *http.Request, base string) bool {
 // Run listens until ctx ends.
 func (s *Server) Run(ctx context.Context) error {
 	handler := s.Handler()
+	go s.runWatcher(ctx)
 	var servers []*http.Server
 	errc := make(chan error, 2)
 	mk := func(addr string, h http.Handler) *http.Server {

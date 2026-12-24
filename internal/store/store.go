@@ -89,6 +89,7 @@ type Device struct {
 	Rev        int              `json:"rev"`
 	Created    time.Time        `json:"created"`
 	CreatedBy  string           `json:"created_by,omitempty"`
+	Watched    bool             `json:"watched,omitempty"` // it has watched at least once: going quiet is worth an alert
 }
 
 type invite struct {
@@ -637,6 +638,21 @@ func (s *Store) SetChecks(id string, checks []protocol.Check) (*Device, error) {
 	}
 	d.Checks, d.Rev = checks, d.Rev+1
 	return cloneDevice(d), s.saveLocked()
+}
+
+// MarkWatched remembers that a phone has watched at least once.
+func (s *Store) MarkWatched(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.d.Devices[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if d.Watched {
+		return nil
+	}
+	d.Watched = true
+	return s.saveLocked()
 }
 
 // RevokeDevice removes a phone; its secret stops working at once.

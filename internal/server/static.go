@@ -55,6 +55,9 @@ func serveFile(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) 
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
+	if strings.HasSuffix(name, ".webmanifest") { // not in every system's type table
+		w.Header().Set("Content-Type", "application/manifest+json")
+	}
 	http.ServeContent(w, r, path.Base(name), fi.ModTime(), rs)
 }
 

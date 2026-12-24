@@ -206,26 +206,38 @@ type deviceView struct {
 	LastSeen int64                      `json:"last_seen,omitempty"`
 	Caps     []string                   `json:"caps,omitempty"`
 	State    map[string]json.RawMessage `json:"state,omitempty"`
+	// Watching: the camera is running and answering. When not, Reason says why and BlindSince since when.
+	Watching   bool   `json:"watching"`
+	Watched    bool   `json:"watched"` // it has watched before
+	Reason     string `json:"reason,omitempty"`
+	BlindSince int64  `json:"blind_since,omitempty"`
+	Battery    *int   `json:"battery,omitempty"`
+	Charging   *bool  `json:"charging,omitempty"`
 }
 
 func (s *Server) deviceViews() []deviceView {
-	live := map[string]int{}
-	infos := s.Hub.Devices()
-	for i, d := range infos {
-		live[strings.ToLower(d.Name)] = i
-	}
+	live := s.liveByName()
+	now := s.now()
 	out := []deviceView{}
 	for _, d := range s.Store.Devices() {
-		v := deviceView{ID: d.ID, Name: d.Name, Rev: d.Rev, Created: d.Created, Checks: d.Checks}
+		v := deviceView{ID: d.ID, Name: d.Name, Rev: d.Rev, Created: d.Created, Checks: d.Checks, Watched: d.Watched}
 		if v.Checks == nil {
 			v.Checks = []protocol.Check{}
 		}
-		if i, ok := live[strings.ToLower(d.Name)]; ok {
-			in := infos[i]
+		in := live[strings.ToLower(d.Name)]
+		if in != nil {
 			v.Online, v.Status, v.LastSeen, v.Caps, v.State = true, in.Status, in.LastSeen, in.Caps, in.State
 			if len(in.Checks) > 0 { // what the phone runs now, including zones and lines drawn on it
 				v.Checks = in.Checks
 			}
+			if in.Health != nil {
+				v.Battery, v.Charging = in.Health.Battery, in.Health.Charging
+			}
+		}
+		if v.Reason = blindReason(in, now); v.Reason == "" {
+			v.Watching = true
+		} else {
+			v.BlindSince = s.blindSince(d.ID)
 		}
 		out = append(out, v)
 	}

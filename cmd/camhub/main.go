@@ -475,12 +475,16 @@ func newWebhook(url string, only []string, log *slog.Logger) (*webhookSink, erro
 	}}}, nil
 }
 
-// matches: camera events pass the -only filter; device online/offline notices always pass.
+// matches: camera events pass the -only filter; online/offline and lost/back notices always pass.
 func (w *webhookSink) matches(e hub.Envelope) bool {
 	if e.Type == hub.TypeEvent {
 		return w.filter.matchEvent(e)
 	}
-	return e.Type == hub.TypeDeviceOnline || e.Type == hub.TypeDeviceOffline
+	switch e.Type {
+	case hub.TypeDeviceOnline, hub.TypeDeviceOffline, hub.TypeCameraLost, hub.TypeCameraBack:
+		return true
+	}
+	return false
 }
 
 func (w *webhookSink) start(ctx context.Context, bus *hub.Bus) {

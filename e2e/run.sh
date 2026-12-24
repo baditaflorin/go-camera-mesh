@@ -7,7 +7,9 @@
 # a fake camera playing a photo of a person. --hub-bin tests a linux/amd64 camhub you already have (a release,
 # say) instead of building one. Both steps run on a fleet build host through `fleet-job`
 # (nothing heavy runs on this Mac). Results: PASS/FAIL lines, e2e/out/ (report.json, hub logs,
-# screenshots); exit status 1 if any check failed.
+# screenshots); exit status 1 if any check failed. If the chosen host's CPU lacks SSE4.1 the browser step
+# runs through ~/bin/serverlab/js-remote.sh instead. With --build-page the built page is also embedded in
+# the camhub under test (not in this checkout; scripts/sync-page.sh does that).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -46,22 +48,8 @@ job() {
   [ -z "$JOB" ] || JOBS+=("$JOB")
 }
 
-# fleet-job pull puts files under ./fleet-job-<id>/
 mkdir -p "$STAGE/page"
-if [ -n "$HUB_BIN_FILE" ]; then
-  echo "== 1/3 using $HUB_BIN_FILE" >&2
-  cp "$HUB_BIN_FILE" "$STAGE/camhub"
-else
-  echo "== 1/3 build camhub (linux/amd64)" >&2
-  mkdir -p "$GOSTAGE"
-  rsync -a --delete --exclude .git --exclude bin --exclude e2e "$ROOT"/ "$GOSTAGE/"
-  job "$GOSTAGE" -- sh -c 'mkdir -p out && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w -X main.version=e2e" -o out/camhub ./cmd/camhub'
-  [ "$RC" = 0 ] || { echo "build failed" >&2; exit "$RC"; }
-  (cd "$STAGE" && fleet-job pull "$JOB" out/camhub >&2 && mv "fleet-job-$JOB/out/camhub" camhub && rm -r "fleet-job-$JOB")
-fi
-chmod +x "$STAGE/camhub"
-
-echo "== 2/3 camera page" >&2
+echo "== 1/3 camera page" >&2
 if [ -n "$PAGE_URL" ]; then
   echo "using the deployed page $PAGE_URL" >&2
 elif [ "$BUILD_PAGE" = 1 ]; then
@@ -79,14 +67,42 @@ else
   echo "using the committed page build in $NODE_REPO/docs" >&2
 fi
 
+# fleet-job pull puts files under ./fleet-job-<id>/
+if [ -n "$HUB_BIN_FILE" ]; then
+  echo "== 2/3 using $HUB_BIN_FILE" >&2
+  cp "$HUB_BIN_FILE" "$STAGE/camhub"
+else
+  echo "== 2/3 build camhub (linux/amd64)" >&2
+  mkdir -p "$GOSTAGE"
+  rsync -a --delete --exclude .git --exclude bin --exclude e2e "$ROOT"/ "$GOSTAGE/"
+  # `camhub serve` serves the page embedded in the program: embed the one just built
+  [ "$BUILD_PAGE" = 0 ] || [ -n "$PAGE_URL" ] || "$GOSTAGE/scripts/sync-page.sh" "$STAGE/page" >&2
+  job "$GOSTAGE" -- sh -c 'mkdir -p out && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags "-s -w -X main.version=e2e" -o out/camhub ./cmd/camhub'
+  [ "$RC" = 0 ] || { echo "build failed" >&2; exit "$RC"; }
+  (cd "$STAGE" && fleet-job pull "$JOB" out/camhub >&2 && mv "fleet-job-$JOB/out/camhub" camhub && rm -r "fleet-job-$JOB")
+fi
+chmod +x "$STAGE/camhub"
+
 echo "== 3/3 run in the Playwright container" >&2
 rsync -a "$HERE/harness.mjs" "$HERE/package.json" "$STAGE/"
 rsync -a --delete "$HERE/fixtures" "$STAGE/"
+# The person detector is WebAssembly SIMD, which needs SSE4.1. Some build hosts are VMs with a generic CPU that lacks it (exit 77).
+rm -rf "$HERE/out"
 job "$STAGE" --image "$IMAGE" --cache camhub-e2e-npm:/cache \
   --env "PAGE_URL=$PAGE_URL" --env "E2E_ONLY=$ONLY" --env E2E_ROOT=/src --env CI=1 --env npm_config_cache=/cache \
-  -- sh -c 'mkdir -p out && npm install --no-audit --no-fund --loglevel=error >&2 && node harness.mjs; rc=$?; tar -czf results.tgz out; exit $rc'
-rm -rf "$HERE/out"
-if [ -n "$JOB" ] && (cd "$STAGE" && fleet-job pull "$JOB" results.tgz >&2); then
+  -- sh -c 'grep -qw sse4_1 /proc/cpuinfo || exit 77; mkdir -p out && npm install --no-audit --no-fund --loglevel=error >&2 && node harness.mjs; rc=$?; tar -czf results.tgz out; exit $rc'
+if [ "$RC" = 77 ]; then
+  # js-remote.sh chooses its own server; its Playwright container works on a copy laid out as <dir>/frontend
+  echo "that build host has no SSE4.1: running through js-remote.sh instead" >&2
+  LAB="${TMPDIR:-/tmp}/camhub-e2e-lab"
+  mkdir -p "$LAB/frontend"
+  rsync -a --delete --exclude 'fleet-job-*' "$STAGE"/ "$LAB/frontend/"
+  RC=0
+  # the report goes to stderr, so stdout carries only the results archive
+  "$HOME/bin/serverlab/js-remote.sh" camhube2e "$LAB" --playwright env "PAGE_URL=$PAGE_URL" "E2E_ONLY=$ONLY" E2E_ROOT=/w/frontend sh -c \
+    'mkdir -p out && npm install --no-audit --no-fund --loglevel=error >&2 && node harness.mjs >&2; rc=$?; tar -czf - out; exit $rc' > "$LAB/results.tgz" || RC=$?
+  tar -xzf "$LAB/results.tgz" -C "$HERE" || echo "no results came back" >&2
+elif [ -n "$JOB" ] && (cd "$STAGE" && fleet-job pull "$JOB" results.tgz >&2); then
   tar -xzf "$STAGE/fleet-job-$JOB/results.tgz" -C "$HERE" && rm -r "$STAGE/fleet-job-$JOB"
 fi
 echo "artifacts: $HERE/out (exit status $RC)" >&2

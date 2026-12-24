@@ -26,6 +26,7 @@ func runServe(args []string) error {
 	httpsAddr := fs.String("https-addr", env("CAMHUB_HTTPS_ADDR", ":443"), "address for HTTPS")
 	httpAddr := fs.String("http-addr", env("CAMHUB_HTTP_ADDR", ":80"), "address for HTTP (certificate challenge and redirect)")
 	listen := fs.String("listen", "", "plain HTTP on this address: for testing on your own machine (no -domain), or, with -domain, behind a reverse proxy (nginx, Caddy) that does the HTTPS")
+	alertAfter := fs.Duration("alert-after", time.Minute, "raise camera_lost when a camera that was watching has been quiet this long")
 	proxies := fs.String("trusted-proxy", env("CAMHUB_TRUSTED_PROXY", "127.0.0.1,::1"), "behind a proxy (-domain with -listen): addresses or CIDRs whose X-Forwarded-For is believed")
 	webhook := fs.String("webhook", env("CAMHUB_WEBHOOK", ""), "POST matching events as JSON to this https URL")
 	secret := fs.String("webhook-secret", env("CAMHUB_WEBHOOK_SECRET", ""), "sign every webhook post (prefer the CAMHUB_WEBHOOK_SECRET variable)")
@@ -82,7 +83,7 @@ func runServe(args []string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
 	srv, err := server.New(server.Config{Domain: *domain, Email: *email, HTTPAddr: *httpAddr, HTTPSAddr: *httpsAddr,
-		Listen: *listen, TrustedProxies: trusted, DataDir: *data, Version: version, Log: log})
+		Listen: *listen, TrustedProxies: trusted, AlertAfter: *alertAfter, DataDir: *data, Version: version, Log: log})
 	if err != nil {
 		return err
 	}

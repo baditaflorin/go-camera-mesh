@@ -147,3 +147,7 @@ Without a password nothing in this section applies, and links and messages are e
   per-device keys and no rotation (use a new room and a new password to cut someone off); a peer that
   recorded sealed states can replay them; and a short password can be guessed offline from a recorded
   state, because PBKDF2 only slows that down.
+
+## Server mode: heartbeat
+
+On `camhub serve` the camera state also carries `health: {beat, battery?, charging?}`; `beat` changes every 10 s. It is ignored in the mesh.

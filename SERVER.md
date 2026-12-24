@@ -134,6 +134,20 @@ should be a conscious choice. Read-only API tokens let Home Assistant, n8n and s
 `state.json` (users, hashed secrets, devices, invites, tokens; plain JSON, not SQLite), `events.jsonl` (history, rotated at 20 MB),
 `audit.log` (logins, enrollments, revocations, changes: time, actor, address, action, target), `autocert/`.
 
+## Unattended cameras
+
+- **The phone comes back by itself.** A camera that was on starts again after a reload or a restart of the browser
+  (unless the browser refuses camera access). **Stop camera** on the phone turns that off.
+- **A frozen or lost picture** is noticed after 8 s; the phone reopens the camera, waiting longer between tries.
+- **Heartbeat.** Every 10 s the phone sends `health: {beat, battery, charging}` (battery where the browser says:
+  Chrome on Android, not iPhone).
+- **Alerts.** A camera that has watched before and then is offline, stopped, failing or silent for `-alert-after`
+  (default 1 minute) raises `camera_lost` with the reason in `detail`; `camera_back` follows when it watches again.
+  Both are in the history and the live feed and go to `-webhook` (whatever `-only` says), not to `-exec`.
+- **Install.** The camera page has a web app manifest, so Android can add it to the home screen. An installed app may
+  not share the browser's storage (iPhone): it then asks you to paste a phone link.
+- Keep the phone on a charger with the page in front: browsers stop the camera in the background.
+
 ## Dashboard addresses
 
 Each view has its own address, so it can be bookmarked, shared, reloaded and reached with back and forward:

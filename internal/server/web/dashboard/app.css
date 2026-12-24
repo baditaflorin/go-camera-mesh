@@ -13,12 +13,13 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 syst
 h1 { font-size: 1.3rem; margin: 0; }
 h2 { font-size: 1.05rem; margin: 20px 0 8px; }
 .muted { color: var(--muted); }
+.state { font-size: 1.15rem; margin: 0 0 12px; }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); flex-wrap: wrap; margin-bottom: 8px; }
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 16px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; margin-bottom: var(--gap); }
 .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .row.between { justify-content: space-between; }
-button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 8px 14px; cursor: pointer; min-height: 40px; }
+button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px; padding: 8px 14px; cursor: pointer; min-height: 44px; }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 button.danger { color: var(--danger); }
 a.btn { display: inline-flex; align-items: center; text-decoration: none; }

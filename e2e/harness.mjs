@@ -391,7 +391,7 @@ class Serve {
     this.setupLink = null;
   }
   async start() {
-    this.proc = spawn(HUB_BIN, ["serve", "-listen", `127.0.0.1:${this.port}`, "-data", this.dir], { env: { ...process.env } });
+    this.proc = spawn(HUB_BIN, ["serve", "-listen", `127.0.0.1:${this.port}`, "-data", this.dir, "-alert-after", "8s"], { env: { ...process.env } });
     const onData = (buf) => {
       for (const line of buf.toString().split("\n")) {
         if (!line.trim()) continue;
@@ -519,7 +519,13 @@ async function serve(browser) {
     check(S, "the phone enrolls and connects over the WebSocket", !!online);
     await phone.page.getByText("Start camera", { exact: false }).first().click({ timeout: 10_000 });
     const running = await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "kitchen" && d.status === "running"), 90_000);
-    check(S, "camera starts and the model loads (from this server)", !!running);
+    if (!running) {
+      // say why: the phone's own words and errors
+      await phone.page.screenshot({ path: path.join(OUT, "phone-failure.png"), fullPage: true });
+      const text = await phone.page.evaluate(() => `${document.body.innerText} | wanted=${localStorage.getItem("mesh-camera-node:on")}`);
+      console.log("phone page:", text.replace(/\s+/g, " ").slice(0, 800), "| errors:", phone.errors.join(" ; ").slice(0, 1500));
+    }
+    check(S, "camera starts and the model loads (from this server)", !!running, running ? "" : phone.errors.join(" | ").slice(0, 600));
     await scene(phone, { mode: "flat", level: 0.55 });
     await phone.page.waitForTimeout(1500);
     await scene(phone, { mode: "person", x: 0.7 });
@@ -529,6 +535,87 @@ async function serve(browser) {
     check(S, "the dashboard lists the event", !!(await owner.getByText("person_presence present").first().waitFor({ timeout: 10_000 }).then(() => true, () => false)));
     await owner.getByRole("tab", { name: "Cameras" }).click();
 
+    // ---- unattended: what a phone on a shelf has to survive ----
+    const kitchen = async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "kitchen");
+    const since = async (t, type) => (await apiIn(owner, "GET", "/api/events?limit=500")).json?.events?.find((e) => e.type === type && e.device === "kitchen" && e.t >= t);
+    const shows = (page, text, ms = 15_000) => page.getByText(text).first().waitFor({ timeout: ms }).then(() => true, () => false);
+    const isRunning = async (ms) => !!(await waitFor(async () => (await kitchen())?.status === "running", ms));
+
+    await phone.page.reload();
+    const resumed = await shows(phone.page, /^running$/, 90_000);
+    check(S, "after a reload the camera starts again by itself", resumed && (await isRunning(10_000)));
+
+    await phone.page.getByRole("button", { name: "Stop camera" }).click();
+    check(S, "Stop camera stops it", !!(await waitFor(async () => (await kitchen())?.status === "idle", 10_000)));
+    await phone.page.reload();
+    const stays = await phone.page.getByRole("button", { name: "Start camera" }).waitFor({ timeout: 10_000 }).then(() => true, () => false);
+    await phone.page.waitForTimeout(3000);
+    check(S, "a stopped camera stays stopped after a reload", stays && (await kitchen())?.status === "idle");
+    await phone.page.screenshot({ path: path.join(OUT, "phone-stopped.png") });
+    await phone.page.getByRole("button", { name: "Start camera" }).click();
+    check(S, "Start camera starts it again", await isRunning(60_000));
+
+    // the camera dies under the page (another app takes it, the system revokes it)
+    const trackId = () => phone.page.evaluate(() => document.querySelector("video")?.srcObject?.getVideoTracks?.()[0]?.id ?? null);
+    await phone.page.waitForTimeout(2000);
+    const dead = await trackId();
+    let t0 = Date.now();
+    await phone.page.evaluate(() => document.querySelector("video").srcObject.getTracks().forEach((t) => t.stop()));
+    const fresh = await waitFor(async () => {
+      const id = await trackId();
+      return id && id !== dead;
+    }, 25_000);
+    check(S, "a dead camera is reopened without anyone touching the phone", !!fresh && (await isRunning(30_000)));
+    check(S, "  ... and the server was told about the missing picture", !!(await since(t0, "device_status")));
+
+    const withBattery = await waitFor(async () => (await kitchen())?.battery !== undefined, 15_000);
+    check(S, "the phone reports its battery", !!withBattery, JSON.stringify(await kitchen()));
+    check(S, "the dashboard says so in words", (await shows(owner, /Battery \d+%, (not )?charging/)) && (await shows(owner, "The camera is watching.")));
+
+    // the camera goes away: after the grace period the server says so; when it returns, it says that too
+    t0 = Date.now();
+    await phone.page.close();
+    const lost = await waitFor(() => since(t0, "camera_lost"), 30_000);
+    check(S, "a camera that goes away raises camera_lost after the grace period", !!lost && lost.t - t0 >= 7_000 && lost.detail === "the phone is offline", JSON.stringify(lost));
+    check(S, "the dashboard says first that the camera is not watching", (await shows(owner, "The camera is not watching.")) && (await shows(owner, /Not watching since .*: the phone is offline/)));
+    await owner.screenshot({ path: path.join(OUT, "server-blind.png") });
+    await owner.emulateMedia({ colorScheme: "dark" });
+    await owner.setViewportSize({ width: 390, height: 844 });
+    await owner.screenshot({ path: path.join(OUT, "server-blind-narrow-dark.png") });
+    await owner.emulateMedia({ colorScheme: "light" });
+    await owner.setViewportSize({ width: 900, height: 900 });
+    t0 = Date.now();
+    const again = await phone.ctx.newPage();
+    again.on("pageerror", (e) => phone.errors.push(`pageerror: ${e.message}`));
+    again.on("console", (m) => m.type() === "error" && !/net::ERR_FAILED/.test(m.text()) && phone.errors.push(`console: ${m.text()}`));
+    await again.route("**/__fx/person.jpg", (r) => r.fulfill({ body: fs.readFileSync(path.join(FX_DIR, "person.jpg")), contentType: "image/jpeg" }));
+    await again.goto(`${srv.base}/mesh-camera-node/`);
+    phone.page = again;
+    check(S, "reopening the page brings the camera back and raises camera_back", !!(await waitFor(() => since(t0, "camera_back"), 90_000)));
+    check(S, "  ... and the dashboard says it is watching again", await shows(owner, "The camera is watching."));
+    await owner.getByRole("tab", { name: "Events" }).click();
+    check(S, "the Events view lists both", (await shows(owner, "stopped watching: the phone is offline")) && (await shows(owner, "watching again")));
+    await owner.getByRole("tab", { name: "Cameras" }).click();
+
+    // installable, and a link can be pasted where the installed app has its own storage
+    const man = await fetch(`${srv.base}/mesh-camera-node/manifest.webmanifest`);
+    const manifest = man.ok ? await man.json() : null;
+    const icons = await Promise.all((manifest?.icons ?? []).map((i) => fetch(`${srv.base}/mesh-camera-node/${i.src}`)));
+    check(S, "the camera page can be installed (manifest and icons)", man.headers.get("content-type") === "application/manifest+json" && manifest?.display === "standalone" && icons.length === 2 && icons.every((r) => r.ok && r.headers.get("content-type") === "image/png"), man.headers.get("content-type"));
+    const porch = (await apiIn(owner, "POST", "/api/device-invites", { name: "porch" })).json;
+    const installed = await newPage(browser, `${srv.base}/mesh-camera-node/`, { label: S, routePhoto: true });
+    open.push(installed.ctx);
+    await installed.page.getByLabel("Paste your phone link").fill("not a link");
+    await installed.page.getByRole("button", { name: "Connect" }).click();
+    check(S, "a wrong link is explained", await shows(installed.page, /That is not a phone link/, 5_000));
+    await installed.page.screenshot({ path: path.join(OUT, "phone-paste.png") });
+    await installed.page.getByLabel("Paste your phone link").fill(porch.link);
+    await installed.page.getByRole("button", { name: "Connect" }).click();
+    const porchUp = await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "porch" && d.online), 20_000);
+    check(S, "pasting the phone link connects the phone", !!porchUp);
+    if (porchUp) await apiIn(owner, "DELETE", `/api/devices/${porchUp.id}`);
+    await installed.ctx.close();
+
     // nothing third-party was contacted by the phone page
     const foreign = phone.requests.filter((u) => !u.startsWith(srv.base) && !u.startsWith("data:") && !u.startsWith("blob:"));
     check(S, "the phone page contacts only this server", foreign.length === 0, foreign.slice(0, 5).join(", "));
@@ -537,7 +624,7 @@ async function serve(browser) {
     // closing the phone shows as offline within seconds, not after the mesh's 30 s timeout
     const closedAt = Date.now();
     await phone.ctx.close();
-    const offline = await waitFor(async () => (await apiIn(owner, "GET", "/api/events?limit=200")).json?.events?.find((e) => e.type === "device_offline" && e.device === "kitchen"), 12_000);
+    const offline = await waitFor(async () => (await apiIn(owner, "GET", "/api/events?limit=200")).json?.events?.find((e) => e.type === "device_offline" && e.device === "kitchen" && e.t >= closedAt - 500), 12_000);
     check(S, "closing the phone reports device_offline within seconds", !!offline && Date.now() - closedAt < 12_000, `${Date.now() - closedAt} ms`);
 
     // revoking a phone cuts it off

@@ -148,6 +148,8 @@ async function main() {
 
 window.addEventListener("popstate", () => { if (me) main(); });
 
+const STREAM_TYPES = ["event", "device_online", "device_offline", "device_status", "camera_lost", "camera_back"];
+
 const PRESETS = {
   presence: ["Person present or not", [{ id: "presence", type: "person_presence" }]],
   count: ["Count the people", [{ id: "count", type: "person_count" }]],
@@ -155,11 +157,17 @@ const PRESETS = {
   both: ["Person and motion", [{ id: "presence", type: "person_presence" }, { id: "motion", type: "motion" }]],
 };
 
-function stateLine(d) {
-  if (!d.online) return "offline";
-  const bits = [d.status];
+// The state of one camera in words: colour is never the only sign.
+function watchLine(d) {
+  if (d.watching) return "Watching";
+  if (!d.watched) return `Not watching yet: ${d.reason}`;
+  return d.blind_since ? `Not watching since ${clock(d.blind_since)}: ${d.reason}` : `Not watching: ${d.reason}`;
+}
+
+function seenLine(d) {
+  const bits = [];
   for (const c of d.checks) {
-    const s = d.state && d.state[c.id];
+    const s = d.watching && d.state && d.state[c.id];
     if (!s) continue;
     if (s.count !== undefined && c.type === "person_count") bits.push(`${s.count} people`);
     else if (s.present !== undefined) bits.push(`${c.type.replace("_", " ")}: ${s.present ? "yes" : "no"}`);
@@ -167,32 +175,57 @@ function stateLine(d) {
   return bits.join(" · ");
 }
 
+function batteryLine(d) {
+  if (d.battery === undefined) return "";
+  return `Battery ${d.battery}%, ${d.charging ? "charging" : "not charging"}`;
+}
+
+// The first sentence on the page says whether anything needs doing.
+function summary(devices) {
+  const bad = devices.filter((d) => !d.watching).length;
+  if (bad === 0) return devices.length === 1 ? "The camera is watching." : `All ${devices.length} cameras are watching.`;
+  if (devices.length === 1) return "The camera is not watching.";
+  return `${bad} of ${devices.length} cameras ${bad === 1 ? "is" : "are"} not watching.`;
+}
+
 async function cameras(body, current) {
   const owner = me.role === "owner";
   const box = el("div", {});
+  const state = el("p", { class: "state", role: "status" });
+  let drawn = null; // redraw only on news, so a button being used does not lose its focus
   const load = async () => {
     const { devices } = await api("GET", "/api/devices");
-    const cards = devices.map((d) => el("div", { class: "card" },
+    const news = JSON.stringify(devices.map((d) => ({ ...d, last_seen: 0 })));
+    if (news === drawn) return;
+    drawn = news;
+    devices.sort((a, b) => Number(a.watching) - Number(b.watching)); // what needs a look comes first
+    const cards = devices.map((d) => el("div", { class: "card", "data-camera": d.name },
       el("div", { class: "row between" },
-        el("div", { class: "row" }, el("span", { class: d.online ? "dot on" : "dot", "aria-hidden": "true" }), el("strong", {}, d.name)),
+        el("div", { class: "row" }, el("span", { class: d.watching ? "dot on" : d.watched ? "dot bad" : "dot", "aria-hidden": "true" }), el("strong", {}, d.name)),
         owner ? el("button", { class: "danger", onclick: async () => {
           if (!confirm(`Remove ${d.name}? It will be disconnected and must be set up again.`)) return;
           await api("DELETE", `/api/devices/${encodeURIComponent(d.id)}`);
           load();
         } }, "Remove") : ""),
-      el("p", { class: "muted" }, stateLine(d)),
-      el("p", { class: "muted" }, "Watching for: " + (d.checks.map((c) => c.type.replace("_", " ")).join(", ") || "nothing"))));
-    box.replaceChildren(...(cards.length ? cards : [el("p", { class: "muted" }, owner ? "No phone yet. Add one below." : "No cameras yet.")]));
+      el("p", {}, watchLine(d)),
+      seenLine(d) ? el("p", { class: "muted" }, seenLine(d)) : "",
+      el("p", { class: "muted" }, ["Watching for: " + (d.checks.map((c) => c.type.replace("_", " ")).join(", ") || "nothing"), batteryLine(d)].filter(Boolean).join(" · "))));
+    state.textContent = devices.length ? summary(devices) : owner ? "No phone yet. Add one below." : "No cameras yet.";
+    box.replaceChildren(...cards);
   };
   await load();
   if (!current()) return;
-  body.append(el("h2", {}, "Cameras"), box);
+  body.append(el("h2", {}, "Cameras"), state, box);
   if (owner) body.append(addPhone());
-  // keep the list current: any event or device change refreshes it
+  // keep the list current: any event or device change refreshes it, and a timer catches the quiet ones
   stream = new EventSource("/api/stream");
   let t = null;
   const refresh = () => { clearTimeout(t); t = setTimeout(() => { load().catch(() => {}); }, 800); };
-  for (const type of ["event", "device_online", "device_offline", "device_status"]) stream.addEventListener(type, refresh);
+  for (const type of STREAM_TYPES) stream.addEventListener(type, refresh);
+  const every = setInterval(() => {
+    if (!current()) return clearInterval(every);
+    load().catch(() => {});
+  }, 10000);
 }
 
 function addPhone() {
@@ -227,14 +260,17 @@ async function events(body, current) {
   const none = el("p", { class: "muted" }, "Nothing has happened yet.");
   const add = (e, top) => {
     none.remove();
-    const text = e.type === "event" && e.event ? `${e.event.type} ${e.event.state}${e.label ? ` (${e.label})` : ""}` : e.type.replace("_", " ");
+    let text = e.type.replace("_", " ");
+    if (e.type === "event" && e.event) text = `${e.event.type} ${e.event.state}${e.label ? ` (${e.label})` : ""}`;
+    else if (e.type === "camera_lost") text = `stopped watching: ${e.detail}`;
+    else if (e.type === "camera_back") text = "watching again";
     const li = el("li", {}, el("span", {}, `${clock(e.t)} · ${e.device}`), el("strong", {}, text));
     top ? list.prepend(li) : list.append(li);
   };
   body.append(el("h2", {}, "Events"), el("div", { class: "card" }, none, list));
   (past || []).slice().reverse().forEach((e) => add(e, false));
   stream = new EventSource("/api/stream");
-  for (const type of ["event", "device_online", "device_offline", "device_status"]) {
+  for (const type of STREAM_TYPES) {
     stream.addEventListener(type, (m) => { try { add(JSON.parse(m.data), true); } catch { /* skip */ } });
   }
 }

@@ -230,6 +230,14 @@ type DeviceState struct {
 	State       map[string]json.RawMessage `json:"state,omitempty"`
 	Seq         int64                      `json:"seq,omitempty"`
 	Events      []Event                    `json:"events,omitempty"`
+	Health      *Health                    `json:"health,omitempty"`
+}
+
+// Health is what a phone on `camhub serve` adds to its state: a heartbeat and, where the browser says, the battery.
+type Health struct {
+	Beat     int64 `json:"beat,omitempty"`    // changes every 10 s while the page is alive
+	Battery  *int  `json:"battery,omitempty"` // percent
+	Charging *bool `json:"charging,omitempty"`
 }
 
 // HubState is the `cam` awareness field of the Go peer.
@@ -297,6 +305,9 @@ func ParseDevice(state json.RawMessage) (d DeviceState, ok bool) {
 		events = append(events, e)
 	}
 	d.Events = events
+	if h := d.Health; h != nil && h.Battery != nil && (*h.Battery < 0 || *h.Battery > 100) {
+		h.Battery = nil
+	}
 	return d, true
 }
 

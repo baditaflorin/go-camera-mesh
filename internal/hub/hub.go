@@ -19,6 +19,8 @@ const (
 	TypeDeviceOnline  = "device_online"
 	TypeDeviceOffline = "device_offline"
 	TypeDeviceStatus  = "device_status"
+	TypeCameraLost    = "camera_lost" // camhub serve: a camera that was watching stopped (Detail says why)
+	TypeCameraBack    = "camera_back" // ... and watches again
 )
 
 // Envelope is what consumers (stdout, SSE, webhooks) receive.
@@ -44,6 +46,8 @@ type DeviceInfo struct {
 	Checks   []protocol.Check           `json:"checks,omitempty"`
 	State    map[string]json.RawMessage `json:"state,omitempty"`
 	LastSeen int64                      `json:"last_seen"`
+	Detail   string                     `json:"detail,omitempty"`
+	Health   *protocol.Health           `json:"health,omitempty"`
 }
 
 const seenCap = 256 // remembered event ids per device
@@ -104,7 +108,7 @@ func (h *Hub) Handle(ch yproto.Change) []Envelope {
 	}
 
 	info := DeviceInfo{Name: st.Name, ClientID: ch.ClientID, Status: st.Status, Caps: st.Caps,
-		Checks: st.Checks, State: st.State, LastSeen: now}
+		Checks: st.Checks, State: st.State, LastSeen: now, Detail: st.Detail, Health: st.Health}
 	if dev == nil {
 		dev = &device{seen: map[string]struct{}{}}
 		for _, e := range st.Events {
