@@ -12,6 +12,7 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 syst
 #app { max-width: 920px; margin: 0 auto; padding: 16px; }
 h1 { font-size: 1.3rem; margin: 0; }
 h2 { font-size: 1.05rem; margin: 20px 0 8px; }
+.card > h2:first-child, .card > form > h2:first-child { margin-top: 0; }
 .muted { color: var(--muted); }
 .state { font-size: 1.15rem; margin: 0 0 12px; }
 .bar { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); flex-wrap: wrap; margin-bottom: 8px; }

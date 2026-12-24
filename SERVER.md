@@ -143,10 +143,27 @@ should be a conscious choice. Read-only API tokens let Home Assistant, n8n and s
   Chrome on Android, not iPhone).
 - **Alerts.** A camera that has watched before and then is offline, stopped, failing or silent for `-alert-after`
   (default 1 minute) raises `camera_lost` with the reason in `detail`; `camera_back` follows when it watches again.
-  Both are in the history and the live feed and go to `-webhook` (whatever `-only` says), not to `-exec`.
+  Both are in the history and the live feed and go to `-webhook` (whatever `-only` says), not to `-exec`, and to
+  the devices with notifications on.
 - **Install.** The camera page has a web app manifest, so Android can add it to the home screen. An installed app may
   not share the browser's storage (iPhone): it then asks you to paste a phone link.
 - Keep the phone on a charger with the page in front: browsers stop the camera in the background.
+
+## Notifications
+
+A person turns them on per device, on the Cameras page (**Notify this device**); the device is then told when a
+camera stops watching and when it watches again. No account or app besides the browser.
+
+- **Android**, and desktop browsers: tap the button and allow. **iPhone / iPad** (16.4 or later): first add the
+  dashboard to the Home Screen (Share, Add to Home Screen), open it from there, log in, then tap the button.
+- These are Web Push messages (RFC 8030, 8291, 8292). They pass through the browser maker's push service (Google,
+  Apple, Mozilla, Microsoft), encrypted so that only your browser can read them. camhub posts only to those
+  services; add another with `-push-host HOST`.
+- **Send a test** checks the whole path. **Turn off** and logging out stop them; removing a person does too.
+  A subscription the push service reports as gone is forgotten.
+- The server's push key is made once and kept in `state.json`; keep that file when moving the server.
+
+API: `GET /api/push` (the key), `POST /api/push/subscribe`, `/unsubscribe`, `/test` (the logged-in person's own).
 
 ## Dashboard addresses
 

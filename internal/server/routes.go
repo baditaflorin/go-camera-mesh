@@ -24,6 +24,11 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/logout", s.guard("login", s.logout))
 	mux.Handle("GET /api/me", s.guard("login", s.me))
 
+	mux.Handle("GET /api/push", s.guard("login", s.pushInfo))
+	mux.Handle("POST /api/push/subscribe", s.guard("login", s.pushSubscribe))
+	mux.Handle("POST /api/push/unsubscribe", s.guard("login", s.pushUnsubscribe))
+	mux.Handle("POST /api/push/test", s.guard("login", s.pushTest))
+
 	mux.Handle("GET /api/devices", s.guard("read", s.devices))
 	mux.Handle("GET /api/events", s.guard("read", s.events))
 	mux.Handle("GET /api/stream", s.guard("read", s.stream))

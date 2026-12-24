@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 
 const ROOT = process.env.E2E_ROOT ?? "/w";
 const OUT = process.env.E2E_OUT ?? path.join(ROOT, "out");
@@ -381,6 +382,93 @@ async function consume(browser) {
 }
 
 
+// ---- a stand-in push service and browser subscription --------------------------------------------
+// Headless browsers cannot subscribe to a real push service, so this plays both ends outside camhub: it
+// receives what camhub posts, checks the signature and decrypts with Node's own crypto (RFC 8291).
+const PUSH_PORT = 9910;
+const b64u = (b) => Buffer.from(b).toString("base64url");
+
+class FakePushService {
+  constructor() {
+    this.ua = crypto.createECDH("prime256v1");
+    this.ua.generateKeys();
+    this.auth = crypto.randomBytes(16);
+    this.sub = { endpoint: `http://127.0.0.1:${PUSH_PORT}/push/e2e`, p256dh: b64u(this.ua.getPublicKey()), auth: b64u(this.auth) };
+    this.got = [];
+    this.server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        try {
+          this.got.push({ t: Date.now(), headers: req.headers, ...this.open(Buffer.concat(chunks), req.headers.authorization) });
+          res.writeHead(201).end();
+        } catch (e) {
+          this.got.push({ t: Date.now(), headers: req.headers, error: String(e) });
+          res.writeHead(400).end();
+        }
+      });
+    });
+  }
+  listen() {
+    return new Promise((r) => this.server.listen(PUSH_PORT, "127.0.0.1", r));
+  }
+  open(body, authorization) {
+    const hkdf = (ikm, salt, info, n) => Buffer.from(crypto.hkdfSync("sha256", ikm, salt, info, n));
+    const salt = body.subarray(0, 16);
+    const asPub = body.subarray(21, 21 + body[20]);
+    const sealed = body.subarray(21 + body[20]);
+    const ikm = hkdf(this.ua.computeSecret(asPub), this.auth, Buffer.concat([Buffer.from("WebPush: info\0"), this.ua.getPublicKey(), asPub]), 32);
+    const d = crypto.createDecipheriv("aes-128-gcm", hkdf(ikm, salt, "Content-Encoding: aes128gcm\0", 16), hkdf(ikm, salt, "Content-Encoding: nonce\0", 12));
+    d.setAuthTag(sealed.subarray(-16));
+    const plain = Buffer.concat([d.update(sealed.subarray(0, -16)), d.final()]);
+    const [, token, key] = authorization.match(/^vapid t=([^,]+), k=(.+)$/);
+    const [h, c, sig] = token.split(".");
+    const raw = Buffer.from(key, "base64url");
+    const pub = crypto.createPublicKey({ key: { kty: "EC", crv: "P-256", x: b64u(raw.subarray(1, 33)), y: b64u(raw.subarray(33)) }, format: "jwk" });
+    const signed = crypto.verify("sha256", Buffer.from(`${h}.${c}`), { key: pub, dsaEncoding: "ieee-p1363" }, Buffer.from(sig, "base64url"));
+    return { message: JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString()), claims: JSON.parse(Buffer.from(c, "base64url")), key, signed };
+  }
+  stop() {
+    this.server.close();
+  }
+}
+
+// Runs in the dashboard's browser: the subscription the real push service would have handed out.
+function fakeSubscription(sub) {
+  if (!("PushManager" in window)) return;
+  const make = () => ({ endpoint: sub.endpoint, toJSON: () => ({ endpoint: sub.endpoint, expirationTime: null, keys: { p256dh: sub.p256dh, auth: sub.auth } }), unsubscribe: async () => (localStorage.removeItem("e2e-sub"), true) });
+  PushManager.prototype.getSubscription = async () => (localStorage.getItem("e2e-sub") ? make() : null);
+  PushManager.prototype.subscribe = async (o) => (localStorage.setItem("e2e-sub", btoa(String.fromCharCode(...o.applicationServerKey))), make());
+  Object.defineProperty(Notification, "permission", { get: () => localStorage.getItem("e2e-permission") ?? "default" });
+  Notification.requestPermission = async () => (localStorage.setItem("e2e-permission", "granted"), "granted");
+}
+
+// Delivers one push message to the real /sw.js and returns the notification it shows. The default headless
+// browser cannot show notifications at all, so this starts a full Chromium in its new headless mode.
+async function serviceWorkerShows(base, message) {
+  const full = await chromium.launch({ channel: "chromium", chromiumSandbox: false, args: ["--disable-dev-shm-usage"] });
+  try {
+    const ctx = await full.newContext();
+    await ctx.grantPermissions(["notifications"], { origin: base });
+    const page = await ctx.newPage();
+    await page.goto(base);
+    const cdp = await ctx.newCDPSession(page);
+    let registrationId = null;
+    cdp.on("ServiceWorker.workerRegistrationUpdated", (e) => (registrationId = e.registrations.find((r) => !r.isDeleted && r.scopeURL === `${base}/`)?.registrationId ?? registrationId));
+    await cdp.send("ServiceWorker.enable");
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+    });
+    if (!(await waitFor(() => registrationId !== null, 10_000))) return { problem: "no registration" };
+    await cdp.send("ServiceWorker.deliverPushMessage", { origin: base, registrationId, data: JSON.stringify(message) });
+    const shown = await waitFor(() => page.evaluate(async () => (await (await navigator.serviceWorker.getRegistration("/")).getNotifications()).map((n) => ({ title: n.title, body: n.body, tag: n.tag }))[0]), 10_000);
+    return shown ?? { problem: "nothing shown" };
+  } finally {
+    await full.close();
+  }
+}
+
 // camhub serve: real server (plain HTTP on loopback), real dashboard, real page in server mode.
 class Serve {
   constructor(port) {
@@ -391,7 +479,7 @@ class Serve {
     this.setupLink = null;
   }
   async start() {
-    this.proc = spawn(HUB_BIN, ["serve", "-listen", `127.0.0.1:${this.port}`, "-data", this.dir, "-alert-after", "8s"], { env: { ...process.env } });
+    this.proc = spawn(HUB_BIN, ["serve", "-listen", `127.0.0.1:${this.port}`, "-data", this.dir, "-alert-after", "8s", "-push-host", `127.0.0.1:${PUSH_PORT}`], { env: { ...process.env } });
     const onData = (buf) => {
       for (const line of buf.toString().split("\n")) {
         if (!line.trim()) continue;
@@ -445,6 +533,7 @@ async function serve(browser) {
   const srv = new Serve(8810);
   const PW = "correct horse battery staple";
   const open = []; // contexts to close
+  const pushService = new FakePushService();
   let owner;
   try {
     await srv.start();
@@ -453,6 +542,9 @@ async function serve(browser) {
     // the owner sets up the account in the dashboard
     const octx = await browser.newContext({ viewport: { width: 900, height: 900 } });
     open.push(octx);
+    await pushService.listen();
+    await octx.grantPermissions(["notifications"], { origin: srv.base });
+    await octx.addInitScript(fakeSubscription, pushService.sub);
     owner = await octx.newPage();
     const ownerErrors = [];
     owner.on("console", (m) => m.type() === "error" && ownerErrors.push(m.text()));
@@ -572,6 +664,22 @@ async function serve(browser) {
     check(S, "the phone reports its battery", !!withBattery, JSON.stringify(await kitchen()));
     check(S, "the dashboard says so in words", (await shows(owner, /Battery \d+%, (not )?charging/)) && (await shows(owner, "The camera is watching.")));
 
+    // ---- notifications ----
+    await owner.reload();
+    check(S, "the dashboard says this device is not told, and offers it", (await shows(owner, "This device is not told when a camera stops watching.")) && (await owner.getByRole("button", { name: "Notify this device" }).count()) === 1);
+    await owner.getByRole("button", { name: "Notify this device" }).click();
+    check(S, "one tap turns notifications on", await shows(owner, "This device is told when a camera stops watching."));
+    const serverKey = (await apiIn(owner, "GET", "/api/push")).json?.key;
+    const usedKey = await owner.evaluate(() => localStorage.getItem("e2e-sub"));
+    check(S, "  ... subscribing with this server's key", !!serverKey && Buffer.from(usedKey ?? "", "base64").toString("base64url") === serverKey);
+    await owner.getByRole("button", { name: "Send a test" }).click();
+    const test = await waitFor(() => pushService.got.find((g) => g.message?.title === "Notifications work" || g.error), 10_000);
+    check(S, "Send a test arrives, decrypts and is signed by the server", !!test && !test.error && test.signed && test.key === serverKey && test.claims.aud === `http://127.0.0.1:${PUSH_PORT}` && test.headers["content-encoding"] === "aes128gcm", JSON.stringify(test?.error ?? test?.claims));
+    check(S, "  ... and the dashboard says it was sent", await shows(owner, /Test sent/));
+    await owner.screenshot({ path: path.join(OUT, "server-notify.png") });
+    await owner.reload();
+    check(S, "notifications stay on after a reload", await shows(owner, "This device is told when a camera stops watching."));
+
     // the camera goes away: after the grace period the server says so; when it returns, it says that too
     t0 = Date.now();
     await phone.page.close();
@@ -593,9 +701,25 @@ async function serve(browser) {
     phone.page = again;
     check(S, "reopening the page brings the camera back and raises camera_back", !!(await waitFor(() => since(t0, "camera_back"), 90_000)));
     check(S, "  ... and the dashboard says it is watching again", await shows(owner, "The camera is watching."));
+    const lostPush = pushService.got.find((g) => g.t >= lost?.t - 500 && g.message?.title === "kitchen is not watching");
+    check(S, "the lost camera is sent as a notification, with why", !!lostPush && lostPush.signed && lostPush.message.body === "The phone is offline." && lostPush.message.alert === true && lostPush.headers.urgency === "high", JSON.stringify(lostPush?.message));
+    const backPush = await waitFor(() => pushService.got.find((g) => g.message?.title === "kitchen is watching again"), 10_000);
+    check(S, "  ... and its return replaces it", !!backPush && !!lostPush && backPush.message.tag === lostPush.message.tag && backPush.headers.topic === lostPush.headers.topic && !backPush.message.alert, JSON.stringify(backPush?.message));
+    check(S, "  ... one of each, not a stream", pushService.got.filter((g) => g.message?.title?.startsWith("kitchen")).length === 2, pushService.got.map((g) => g.message?.title).join(" | "));
+
+    // the real service worker shows what arrives
+    const shownNote = await serviceWorkerShows(srv.base, lostPush?.message ?? {});
+    check(S, "the service worker shows the notification", shownNote?.title === "kitchen is not watching" && shownNote.body === "The phone is offline.", JSON.stringify(shownNote));
+    const dm = await fetch(`${srv.base}/app.webmanifest`);
+    check(S, "the dashboard can be installed (manifest, icon, service worker)", dm.headers.get("content-type") === "application/manifest+json" && (await dm.json()).display === "standalone" && (await fetch(`${srv.base}/icon-192.png`)).ok && /javascript/.test((await fetch(`${srv.base}/sw.js`)).headers.get("content-type") ?? ""));
+
     await owner.getByRole("tab", { name: "Events" }).click();
     check(S, "the Events view lists both", (await shows(owner, "stopped watching: the phone is offline")) && (await shows(owner, "watching again")));
     await owner.getByRole("tab", { name: "Cameras" }).click();
+    await owner.getByRole("button", { name: "Turn off" }).click();
+    const off = await shows(owner, "This device is not told when a camera stops watching.");
+    const gone = await apiIn(owner, "POST", "/api/push/test", { endpoint: pushService.sub.endpoint });
+    check(S, "Turn off stops them, here and on the server", off && gone.status === 404, `${gone.status}`);
 
     // installable, and a link can be pasted where the installed app has its own storage
     const man = await fetch(`${srv.base}/mesh-camera-node/manifest.webmanifest`);
@@ -671,6 +795,17 @@ async function serve(browser) {
     check(S, "the activity log recorded setup, enrollment and removal", ["account_created", "device_enrolled", "device_revoked"].every((a) => audit.includes(a)), audit.join(","));
     check(S, "the dashboard had no console errors", ownerErrors.filter((e) => !/status of 4\d\d|Failed to load resource/.test(e)).length === 0, ownerErrors.slice(0, 3).join(" | "));
     await owner.screenshot({ path: path.join(OUT, "server-dashboard.png") });
+
+    // logging out stops this device's notifications
+    await owner.getByRole("button", { name: "Notify this device" }).click();
+    const on = await shows(owner, "This device is told when a camera stops watching.");
+    await owner.getByRole("button", { name: "Log out" }).click();
+    await owner.fill("#name", "owner1");
+    await owner.fill("#password", PW);
+    await owner.getByRole("button", { name: "Log in" }).click();
+    await owner.getByRole("heading", { name: "Cameras" }).waitFor({ timeout: 10_000 });
+    const left = await apiIn(owner, "POST", "/api/push/test", { endpoint: pushService.sub.endpoint });
+    check(S, "logging out turns this device's notifications off", on && left.status === 404, `${on} ${left.status}`);
   } catch (e) {
     check(S, "scenario ran", false, String(e?.stack ?? e));
     await owner?.screenshot({ path: path.join(OUT, "server-failure.png") }).catch(() => {});
@@ -678,6 +813,7 @@ async function serve(browser) {
     for (const c of open) await c.close().catch(() => {});
     fs.writeFileSync(path.join(OUT, "serve.log"), srv.logLines.join("\n"));
     srv.stop();
+    pushService.stop();
   }
 }
 

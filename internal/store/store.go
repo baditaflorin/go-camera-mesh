@@ -114,8 +114,10 @@ type data struct {
 	Users    map[string]*User    `json:"users"`
 	Sessions map[string]*session `json:"sessions"` // key: hash of the cookie value
 	Devices  map[string]*Device  `json:"devices"`
-	Invites  map[string]*invite  `json:"invites"` // key: hash of the token
-	Tokens   map[string]*Token   `json:"tokens"`  // key: id
+	Invites  map[string]*invite  `json:"invites"`          // key: hash of the token
+	Tokens   map[string]*Token   `json:"tokens"`           // key: id
+	Pushes   map[string]*Push    `json:"pushes,omitempty"` // key: hash of the address
+	PushKey  string              `json:"push_key,omitempty"`
 }
 
 type Store struct {
@@ -145,6 +147,7 @@ func Open(dir string) (*Store, error) {
 	s.d.Devices = orEmpty(s.d.Devices)
 	s.d.Invites = orEmpty(s.d.Invites)
 	s.d.Tokens = orEmpty(s.d.Tokens)
+	s.d.Pushes = orEmpty(s.d.Pushes)
 	var err error
 	if s.dummy, err = hashPassword("dummy password for timing"); err != nil {
 		return nil, err
@@ -346,6 +349,11 @@ func (s *Store) DeleteUser(id string) error {
 	}
 	delete(s.d.Users, id)
 	s.endSessionsLocked(id)
+	for k, p := range s.d.Pushes {
+		if p.UserID == id {
+			delete(s.d.Pushes, k)
+		}
+	}
 	return s.saveLocked()
 }
 

@@ -91,6 +91,10 @@ func (s *Server) pageHandler() http.Handler {
 // dashViews are the dashboard's deep links, one per view (app.js has the same list).
 var dashViews = map[string]bool{"/cameras": true, "/events": true, "/people": true, "/tokens": true, "/activity": true}
 
+// dashFiles are what the dashboard loads besides its page: script, style, and what a phone needs to install
+// it and show notifications.
+var dashFiles = map[string]bool{"/app.js": true, "/app.css": true, "/sw.js": true, "/app.webmanifest": true, "/icon-192.png": true, "/icon-512.png": true}
+
 // dashHandler serves the dashboard: one page for /, /setup, /join and each view's own address, plus its
 // script and style.
 func (s *Server) dashHandler() http.Handler {
@@ -102,7 +106,7 @@ func (s *Server) dashHandler() http.Handler {
 		switch p := r.URL.Path; {
 		case p == "/" || p == "/setup" || p == "/join" || dashViews[p]:
 			serveFile(w, r, s.cfg.DashFS, "index.html")
-		case p == "/app.js" || p == "/app.css":
+		case dashFiles[p]:
 			serveFile(w, r, s.cfg.DashFS, strings.TrimPrefix(r.URL.Path, "/"))
 		default:
 			http.NotFound(w, r)

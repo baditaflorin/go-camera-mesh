@@ -26,6 +26,7 @@ import (
 	"golang.org/x/net/netutil"
 
 	"github.com/baditaflorin/go-camera-mesh/internal/hub"
+	"github.com/baditaflorin/go-camera-mesh/internal/push"
 	"github.com/baditaflorin/go-camera-mesh/internal/store"
 )
 
@@ -46,6 +47,8 @@ type Config struct {
 	Listen    string // plain HTTP on this address: for local testing (Domain empty) or behind a reverse proxy that does the HTTPS (Domain set)
 	// AlertAfter: how long a camera that was watching may be quiet before camera_lost (default 1 minute).
 	AlertAfter time.Duration
+	// PushHosts are extra push services (host or host:port) notifications may be sent to.
+	PushHosts []string
 	// TrustedProxies are the proxy addresses whose X-Forwarded-For is believed (behind-a-proxy mode only).
 	TrustedProxies []netip.Prefix
 	DataDir        string
@@ -66,7 +69,10 @@ type Server struct {
 	audit   *Audit
 	history *History
 	watch   *watcher
-	now     func() time.Time
+	pushKey *push.Key
+	// pushClient never follows a redirect: the address it posts to has been checked
+	pushClient *http.Client
+	now        func() time.Time
 
 	login    *failLimiter // wrong passwords and tokens, per address
 	nameFail *failLimiter // wrong passwords, per account (a slower brake: it must not lock the owner out for long)
@@ -112,6 +118,14 @@ func New(cfg Config) (*Server, error) {
 	s.watch = newWatcher()
 	s.audit = OpenAudit(cfg.DataDir)
 	s.history = OpenHistory(cfg.DataDir, cfg.LogHistory)
+	raw, err := st.PushKey(push.GenerateKey)
+	if err != nil {
+		return nil, err
+	}
+	if s.pushKey, err = push.ParseKey(raw); err != nil {
+		return nil, err
+	}
+	s.pushClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	s.login = newFailLimiter(s.clock)
 	s.nameFail = newFailLimiter(s.clock)
 	s.nameFail.free, s.nameFail.max = 10, 5*time.Minute
@@ -129,6 +143,8 @@ func New(cfg Config) (*Server, error) {
 			s.history.Add(e)
 		}
 	}()
+	alerts, _ := s.Bus.Subscribe()
+	go s.deliverPushes(alerts)
 	return s, nil
 }
 
@@ -294,7 +310,7 @@ func (s *Server) csp(page bool) string {
 			"media-src 'self' blob:",
 		)
 	} else {
-		parts = append(parts, "script-src 'self'", "style-src 'self'", "media-src 'none'")
+		parts = append(parts, "script-src 'self'", "style-src 'self'", "media-src 'none'", "worker-src 'self'")
 	}
 	return strings.Join(parts, "; ")
 }

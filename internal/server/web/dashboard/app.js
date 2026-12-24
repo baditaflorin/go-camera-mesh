@@ -103,13 +103,90 @@ function joinScreen(kind) {
   }, first ? "You are the owner: you can add phones and people." : "You were invited to look at the cameras."));
 }
 
+// ---- notifications on this device ----
+
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const keyBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+
+async function pushSubscription() {
+  if (!pushSupported()) return null;
+  const reg = await navigator.serviceWorker.getRegistration("/");
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+
+function tellServer(sub) {
+  const { endpoint, keys } = sub.toJSON();
+  return api("POST", "/api/push/subscribe", { endpoint, keys });
+}
+
+async function turnOnPush() {
+  // ask first: browsers allow the question only right after a tap
+  if ((await Notification.requestPermission()) !== "granted") return;
+  await navigator.serviceWorker.register("/sw.js");
+  const reg = await navigator.serviceWorker.ready;
+  const old = await reg.pushManager.getSubscription();
+  if (old) await old.unsubscribe(); // it may belong to a key this server no longer has
+  const { key } = await api("GET", "/api/push");
+  await tellServer(await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }));
+}
+
+async function turnOffPush() {
+  const sub = await pushSubscription();
+  if (!sub) return;
+  await api("POST", "/api/push/unsubscribe", { endpoint: sub.endpoint });
+  await sub.unsubscribe();
+}
+
+function notifyCard() {
+  const text = el("p", {});
+  const buttons = el("div", { class: "row" });
+  const note = el("p", { class: "muted", role: "status" });
+  const err = el("p", { class: "err", role: "alert" });
+  const card = el("div", { class: "card" }, el("h2", {}, "Notifications on this device"), text, buttons, note, err);
+  const button = (label, action, done) => el("button", { onclick: async (e) => {
+    e.target.disabled = true;
+    note.textContent = err.textContent = "";
+    try {
+      await action();
+      await draw();
+      if (done) note.textContent = done;
+    } catch (x) {
+      err.textContent = x.message;
+    }
+    e.target.disabled = false;
+  } }, label);
+  const say = (line, ...actions) => { text.textContent = line; buttons.replaceChildren(...actions); };
+  const draw = async () => {
+    if (!pushSupported()) {
+      const apple = /iPhone|iPad|iPod/.test(navigator.userAgent);
+      return say(apple
+        ? "To get notifications on an iPhone or iPad, add this page to the Home Screen (Share, then Add to Home Screen), open it from there and log in."
+        : "This browser cannot show notifications.");
+    }
+    if (Notification.permission === "denied") return say("Notifications are blocked for this site. Allow them in the browser's site settings, then reload.");
+    const sub = Notification.permission === "granted" ? await pushSubscription() : null;
+    if (!sub) return say("This device is not told when a camera stops watching.", button("Notify this device", turnOnPush));
+    await tellServer(sub); // in case the server forgot it
+    say("This device is told when a camera stops watching.",
+      button("Send a test", () => api("POST", "/api/push/test", { endpoint: sub.endpoint }), "Test sent. It should appear within a few seconds."),
+      button("Turn off", turnOffPush));
+  };
+  draw().catch((x) => { err.textContent = x.message; });
+  return card;
+}
+
 // ---- main ----
 
 function header() {
   return el("div", { class: "bar" },
     el("h1", {}, "camhub"),
     el("div", { class: "row" }, el("span", { class: "muted" }, `${me.name} · ${me.role}`),
-      el("button", { onclick: async () => { try { await api("POST", "/api/logout"); } catch { /* already gone */ } me = null; loginScreen(); } }, "Log out")));
+      el("button", { onclick: async () => {
+        try { await turnOffPush(); } catch { /* the server drops a dead address by itself */ }
+        try { await api("POST", "/api/logout"); } catch { /* already gone */ }
+        me = null;
+        loginScreen();
+      } }, "Log out")));
 }
 
 // The view named by the address; "/" and views this person may not open show the cameras.
@@ -192,6 +269,7 @@ async function cameras(body, current) {
   const owner = me.role === "owner";
   const box = el("div", {});
   const state = el("p", { class: "state", role: "status" });
+  const notify = el("div", {});
   let drawn = null; // redraw only on news, so a button being used does not lose its focus
   const load = async () => {
     const { devices } = await api("GET", "/api/devices");
@@ -211,11 +289,12 @@ async function cameras(body, current) {
       seenLine(d) ? el("p", { class: "muted" }, seenLine(d)) : "",
       el("p", { class: "muted" }, ["Watching for: " + (d.checks.map((c) => c.type.replace("_", " ")).join(", ") || "nothing"), batteryLine(d)].filter(Boolean).join(" · "))));
     state.textContent = devices.length ? summary(devices) : owner ? "No phone yet. Add one below." : "No cameras yet.";
+    if (devices.length && !notify.firstChild) notify.append(notifyCard()); // nothing to be told about before that
     box.replaceChildren(...cards);
   };
   await load();
   if (!current()) return;
-  body.append(el("h2", {}, "Cameras"), state, box);
+  body.append(el("h2", {}, "Cameras"), state, box, notify);
   if (owner) body.append(addPhone());
   // keep the list current: any event or device change refreshes it, and a timer catches the quiet ones
   stream = new EventSource("/api/stream");
