@@ -637,15 +637,18 @@ async function alertFlows({ S, srv, owner, phone, pushService, shows, kitchen })
     await owner.getByText("Change this camera").click();
     await owner.getByRole("checkbox", { name: "Cars" }).check();
     await owner.getByRole("button", { name: "Save this choice" }).click();
-    check(S, "a camera can watch for cars as well", !!(await waitFor(async () => (await kitchen())?.checks?.some((c) => c.type === "object" && c.params?.label === "car"), 15_000)) && !!(await waitFor(() => phone.page.getByText(/a car/).count(), 30_000)));
+    const told = await waitFor(async () => (await kitchen())?.checks?.some((c) => c.type === "object" && c.params?.label === "car"), 60_000);
+    const onPhone = await waitFor(() => phone.page.getByText(/a car/).count(), 90_000);
+    check(S, "a camera can watch for cars as well", !!told && !!onPhone, `server ${!!told}, phone ${!!onPhone}: ${JSON.stringify((await kitchen())?.checks?.map((c) => c.id))}`);
 
     // an area drawn on the phone
     await phone.page.getByRole("button", { name: "Show picture and setup" }).click({ timeout: 60_000, noWaitAfter: true });
     await phone.page.getByRole("button", { name: "Watch one area only" }).click({ timeout: 60_000, noWaitAfter: true });
     await phone.page.getByRole("button", { name: "Door" }).click({ timeout: 60_000, noWaitAfter: true });
     const stage = phone.page.locator(".cam-stage");
-    await stage.scrollIntoViewIfNeeded();
-    const box = await stage.boundingBox();
+    // not scrollIntoViewIfNeeded: it waits for two steady frames, which a busy software-rendered camera rarely gives
+    await stage.evaluate((el) => el.scrollIntoView({ block: "center" }), null, { timeout: 60_000 });
+    const box = await stage.boundingBox({ timeout: 60_000 });
     await phone.page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
     await phone.page.mouse.down();
     await phone.page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.8, { steps: 4 });
@@ -703,6 +706,7 @@ async function serve(browser) {
     const ownerErrors = [];
     owner.on("console", (m) => m.type() === "error" && ownerErrors.push(m.text()));
     owner.on("pageerror", (e) => ownerErrors.push(String(e)));
+    owner.on("response", (r) => r.status() === 429 && console.log(`      throttled: ${new URL(r.url()).pathname}`));
     owner.on("dialog", (d) => d.accept());
     await owner.goto(srv.setupLink);
     check(S, "setup token is removed from the address bar", !owner.url().includes("#"), owner.url());
@@ -764,7 +768,8 @@ async function serve(browser) {
       return owner.locator(".link").first().innerText({ timeout: 10_000 });
     };
     await owner.goto(srv.base + "/cameras");
-    check(S, "with no camera the first screen says so and offers one thing", (await shows(owner, "No cameras yet")) && (await owner.getByRole("link", { name: "Add a camera" }).count()) === 1);
+    const empty = (await shows(owner, "No cameras yet", 60_000)) && (await owner.getByRole("link", { name: "Add a camera" }).count()) === 1;
+    check(S, "with no camera the first screen says so and offers one thing", empty, empty ? "" : (await owner.locator("#app").innerText()).replace(/\s+/g, " ").slice(0, 300));
     await owner.screenshot({ path: path.join(OUT, "server-empty.png") });
     const link = await makeCode("kitchen");
     check(S, "  ... and waits for the phone", await shows(owner, "Waiting for the phone…"));

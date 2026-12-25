@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -270,8 +271,11 @@ func (s *Server) deviceViews() []deviceView {
 	return out
 }
 
+// devices also says whether anyone is home and whether there is an alert that Home/Away would matter to,
+// so the cameras screen asks once.
 func (s *Server) devices(w http.ResponseWriter, _ *http.Request, _ who) {
-	writeJSON(w, http.StatusOK, map[string]any{"devices": s.deviceViews()})
+	alerts := slices.ContainsFunc(s.Store.Rules(), func(r store.Rule) bool { return !r.Off })
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.deviceViews(), "home": s.Store.Settings().Home, "alerts": alerts})
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request, _ who) {

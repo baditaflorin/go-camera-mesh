@@ -416,13 +416,11 @@ async function cameras(body, current) {
   const add = el("div", {});
   let drawn = null; // redraw only on news, so a row being used does not lose its focus
   const load = async () => {
-    const devices = await devicesNow();
+    const { devices, home, alerts: armed } = await api("GET", "/api/devices");
     devices.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     const sum = devices.length ? summary(devices) : null;
     const rows = devices.map(cameraRow);
-    const set = await api("GET", "/api/settings");
-    const { rules } = await api("GET", "/api/rules");
-    const news = JSON.stringify([sum, rows.map((r) => r.textContent), set.home, rules.some((r) => !r.off)]);
+    const news = JSON.stringify([sum, rows.map((r) => r.textContent), home, armed]);
     if (news === drawn) return;
     drawn = news;
     const focused = document.activeElement && document.activeElement.getAttribute("data-camera");
@@ -433,7 +431,7 @@ async function cameras(body, current) {
       : el("div", { class: "empty" }, icon("camera", "big"),
         el("h2", {}, "No cameras yet"),
         el("p", {}, owner ? "Turn a spare phone or tablet into a camera. It takes about a minute." : "The owner has not added one yet.")));
-    mode.replaceChildren(rules.some((r) => !r.off) ? modeSwitch(set.home, load) : "");
+    mode.replaceChildren(armed ? modeSwitch(home, load) : "");
     add.replaceChildren(owner ? link("/cameras/add", { class: `btn wide ${devices.length ? "" : "primary"}` }, icon("plus"), "Add a camera") : "");
     if (devices.length && !offer.firstChild) offer.append(notifyCard(true)); // nothing to be told about before that
   };
