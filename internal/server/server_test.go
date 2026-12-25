@@ -463,7 +463,7 @@ func TestPhoneLifecycle(t *testing.T) {
 		t.Fatalf("set checks: %d %s", r.code, r.body)
 	}
 	m, err := wsRead(c)
-	if err != nil || m["t"] != "assign" || m["rev"].(float64) != 2 {
+	if err != nil || m["t"] != "assign" || m["rev"].(float64) <= ok["rev"].(float64) {
 		t.Errorf("assign frame: %v %v", m, err)
 	}
 	if r := e.do("PUT", "/api/devices/"+id+"/checks", map[string]any{"checks": []map[string]any{{"id": "m", "type": "telepathy"}}}, own, nil); r.code != 400 {

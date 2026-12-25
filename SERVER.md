@@ -15,9 +15,10 @@ the password, restart with `-owner-link` to print a one-time link that adds anot
 ## Scope of Phase 1 (and what is deliberately left out)
 
 In: owner and viewer accounts, password login, one-time invites for people and for phones, per-phone
-keys with revocation, live dashboard, event history, read-only API tokens, signed webhooks, audit log.
-Left out on purpose: passkeys and TOTP, email, self-registration, more than two roles, an automation
-rule engine, a database (one private JSON file is enough for a household), several hubs behind one domain.
+keys with revocation, live dashboard, event history, read-only API tokens, signed webhooks, audit log,
+and alert rules (added in v0.10.0).
+Left out on purpose: passkeys and TOTP, email, self-registration, more than two roles, a scripting or
+automation engine (rules are one "when, then" line each), a database (one private JSON file is enough for a household), several hubs behind one domain.
 `X-Forwarded-For` is believed only in the behind-a-proxy mode below, and only from the proxy addresses you
 list; everywhere else the address used for throttling is the connection's own.
 
@@ -70,9 +71,12 @@ People are never self-registered: the owner makes a one-time link.
 | direction | frame |
 |---|---|
 | phone → server, first, within 5 s | `{"t":"hello","v":1,"id":"…","secret":"…"}` |
-| server → phone | `{"t":"ok","name":"kitchen","rev":3,"checks":[…]}` or the socket closes (code 4401) |
+| server → phone | `{"t":"ok","name":"kitchen","rev":3,"checks":[…],"photos":false}` or the socket closes (code 4401) |
 | phone → server | `{"t":"state","cam":{…device state, PROTOCOL.md…}}` (as the page publishes it today) |
 | server → phone | `{"t":"assign","rev":4,"checks":[…]}` when the owner changes its checks, with `"name"` when the owner renames it |
+| server → phone | `{"t":"act","beep":true,"say":"…","photo":"<id>"}` when an alert rule fires (each part optional) |
+| phone → server | `{"t":"photo","id":"<id>","jpeg":"<base64>"}`, only in answer to that `act` |
+| phone → server | `{"t":"areas","checks":[zone, line_crossing, lights]}` after drawing on the phone |
 | server → phone | `{"t":"revoked"}` then close (4401) |
 
 Close codes: 4401 the key is wrong or revoked (the phone must forget it and not reconnect); 4409 the same
@@ -99,6 +103,12 @@ the device is `device_offline` (no 30-second wait). The server runs the same hub
 | `PUT /api/devices/{id}/checks`, `DELETE /api/devices/{id}` | owner | change checks / revoke |
 | `PATCH /api/devices/{id}` | owner | `{name}` renames (a connected phone is told at once and stays connected), or `{pause_minutes}` (0 to 1440) pauses alerts |
 | `POST /api/devices/{id}/link` | owner | a new one-time link for this camera; opening it moves the camera to that phone, the old key stops working |
+| `GET /api/rules` / `POST`, `PUT`, `DELETE /api/rules/{id}` | any login / owner | alert rules |
+| `GET /api/settings`, `PUT /api/mode`, `PUT /api/summary-settings` | any login / owner | Home or Away `{home}`; daily summary `{at, tz}` |
+| `GET /api/summary?tz=` | any login or token | what was seen today, per camera |
+| `GET/POST/DELETE /api/actions`, `POST /api/actions/{id}/test` | owner | addresses rules call; only the host is ever read back |
+| `PUT /api/devices/{id}/areas`, `POST /api/devices/{id}/feedback` | owner | areas and lines; "that was wrong" `{thing, delta}` |
+| `GET /api/photos/{id}` / `DELETE /api/photos` | any login / owner | alert photos (never for API tokens) |
 | `GET/POST/DELETE /api/users`, `POST /api/user-invites` | owner | |
 | `GET/POST/DELETE /api/tokens` | owner | read-only API tokens, shown once, stored hashed |
 | `GET /api/audit?limit=` | owner | the activity log |
@@ -133,7 +143,8 @@ should be a conscious choice. Read-only API tokens let Home Assistant, n8n and s
 
 ## Files in `-data` (mode 0700, files 0600)
 
-`state.json` (users, hashed secrets, devices, invites, tokens; plain JSON, not SQLite), `events.jsonl` (history, rotated at 20 MB),
+`state.json` (users, hashed secrets, devices, invites, tokens, rules, actions; plain JSON, not SQLite), `events.jsonl` (history,
+rotated at 20 MB), `stats.json` (counts per hour, 31 days), `photos/` (alert photos),
 `audit.log` (logins, enrollments, revocations, changes: time, actor, address, action, target), `autocert/`.
 
 ## Unattended cameras
@@ -155,11 +166,34 @@ should be a conscious choice. Read-only API tokens let Home Assistant, n8n and s
   not share the browser's storage (iPhone): it then asks you to paste a phone link.
 - Keep the phone on a charger with the page in front: browsers stop the camera in the background.
 
+## Alerts
+
+A rule says: **when** this camera (or any) sees a thing, **then** do this. Things are `person`, `car`, `dog`, `cat`,
+`bicycle`, `bird`, `motion`, and the areas and lines drawn on a phone (`area:NAME`, `line:NAME`). The model knows no
+"parcel". The camera is told to look for whatever its rules need; nobody has to set that up twice.
+
+- **Then:** tell me (a notification), add a photo, beep on the camera phone, say a sentence on it, call an action.
+- **When and how often:** optional hours (in the zone of whoever made the rule, over midnight is fine), at most once
+  every N minutes per camera (default 5), and by default only while **Away**. **Home** quiets those rules for all
+  cameras; a camera that stops watching is reported either way. Pausing a camera quiets its rules too.
+- **Actions** are addresses camhub posts `{type:"alert", camera, thing, text, time}` to (a Home Assistant webhook,
+  for one). Because the server does the calling, only `https` to public internet addresses is allowed, checked again
+  when connecting, without redirects or a proxy. `-actions-allow-private` (`CAMHUB_ACTIONS_ALLOW_PRIVATE=1`) lifts
+  that for a camhub that sits at home next to what it calls. The address is never logged or shown again.
+- **Photos** are the one case where a picture leaves a camera phone, and only for rules with **Add a photo**. The
+  phone says on screen that it does this and when it just did. One JPEG of at most 640 pixels, accepted only in answer
+  to the server's request, kept 7 days (at most 200), visible to logged-in people, deletable in Settings.
+- **That was wrong** (in History) raises how sure that camera must be about that thing, up to five steps; the camera's
+  screen has **Back to normal**.
+- **Daily summary:** one notification at the chosen time with the day's counts. Someone moving in and out of view
+  within a minute counts once.
+
 ## Notifications
 
 A person turns them on per device: the Cameras screen offers it once, and Settings always has it (**Turn on
-notifications**). The device is then told when a camera stops watching, when it watches again, and when a camera
-phone's battery is running out. No account or app besides the browser.
+notifications**). The device is then told when a camera stops watching, when it watches again, when a camera
+phone's battery is running out, when an alert rule says so, and the daily summary. A photo shows in the notification
+where the browser supports it (not on iPhone). No account or app besides the browser.
 
 - **Android**, and desktop browsers: tap the button and allow. **iPhone / iPad** (16.4 or later): first add the
   dashboard to the Home Screen (Share, Add to Home Screen), open it from there, log in, then tap the button.
@@ -174,9 +208,9 @@ API: `GET /api/push` (the key), `POST /api/push/subscribe`, `/unsubscribe`, `/te
 
 ## Dashboard addresses
 
-Three places: **Cameras**, **History**, **Settings**. Each screen has its own address, so it can be bookmarked,
+Four places: **Cameras**, **Alerts**, **History**, **Settings**. Each screen has its own address, so it can be bookmarked,
 shared, reloaded and reached with back and forward: `/cameras`, `/cameras/add`, `/cameras/{id}`, `/events` (History,
-`?camera=NAME` for one), `/settings`, `/people`, `/tokens`, `/activity` (`/` is the cameras). Without a login the address is kept
+`?camera=NAME` for one), `/alerts`, `/alerts/new`, `/alerts/{id}`, `/settings`, `/actions`, `/people`, `/tokens`, `/activity` (`/` is the cameras). Without a login the address is kept
 and the view opens after signing in; an owner-only address shows a viewer the cameras.
 
 ## Behind your own nginx (or another reverse proxy)

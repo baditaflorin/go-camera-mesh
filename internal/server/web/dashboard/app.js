@@ -32,6 +32,7 @@ const ICONS = {
   paused: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm-4 6h2.8v8H8V8Zm5.2 0H16v8h-2.8V8Z",
   camera: "M9 4 7.2 6H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3.2L15 4H9Zm3 5a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z",
   history: "M4 5h16v2.4H4V5Zm0 5.8h16v2.4H4v-2.4Zm0 5.8h10V19H4v-2.4Z",
+  alerts: "M12 2a1.6 1.6 0 0 1 1.6 1.6v.7A6.5 6.5 0 0 1 18.5 10.6v4.1l1.9 2.9v1.2H3.6v-1.2l1.9-2.9v-4.1a6.5 6.5 0 0 1 4.900000000000001-6.3v-.7A1.6 1.6 0 0 1 12 2Zm-2.4 18h4.8a2.4 2.4 0 0 1-4.8 0Z",
   settings: "M3 6h9.2a3 3 0 0 1 5.6 0H21v2.2h-3.2a3 3 0 0 1-5.6 0H3V6Zm0 9.8h3.2a3 3 0 0 1 5.6 0H21V18h-9.2a3 3 0 0 1-5.6 0H3v-2.2Z",
   chevron: "m9 5 7 7-7 7-1.7-1.7 5.3-5.3-5.3-5.3L9 5Z",
   plus: "M10.8 4h2.4v6.8H20v2.4h-6.8V20h-2.4v-6.8H4v-2.4h6.8V4Z",
@@ -177,25 +178,33 @@ function looksFor(c) {
   }
 }
 
-const PRESETS = [
-  { key: "presence", title: "A person", hint: "Tells you when someone is there.", checks: [{ id: "presence", type: "person_presence" }] },
-  { key: "count", title: "How many people", hint: "Counts who is in view.", checks: [{ id: "count", type: "person_count" }] },
-  { key: "motion", title: "Any movement", hint: "Anything that moves, not only people.", checks: [{ id: "motion", type: "motion" }] },
-  { key: "both", title: "People and movement", hint: "Both of the above.", checks: [{ id: "presence", type: "person_presence" }, { id: "motion", type: "motion" }] },
+// What the owner can ask a camera to watch for.
+const WATCH = [
+  { key: "person", title: "People", checks: { id: "presence", type: "person_presence" } },
+  { key: "count", title: "How many people", checks: { id: "count", type: "person_count" } },
+  { key: "car", title: "Cars", checks: { id: "car", type: "object", params: { label: "car" } } },
+  { key: "dog", title: "Dogs", checks: { id: "dog", type: "object", params: { label: "dog" } } },
+  { key: "cat", title: "Cats", checks: { id: "cat", type: "object", params: { label: "cat" } } },
+  { key: "bicycle", title: "Bicycles", checks: { id: "bicycle", type: "object", params: { label: "bicycle" } } },
+  { key: "bird", title: "Birds", checks: { id: "bird", type: "object", params: { label: "bird" } } },
+  { key: "motion", title: "Any movement", checks: { id: "motion", type: "motion" } },
 ];
 
-const typesOf = (checks) => checks.map((c) => c.type).sort().join();
-const presetOf = (checks) => PRESETS.find((p) => typesOf(p.checks) === typesOf(checks));
+const watchKey = (c) => (c.type === "person_presence" ? "person" : c.type === "person_count" ? "count"
+  : c.type === "motion" ? "motion" : c.type === "object" ? c.params && c.params.label : "");
 
-// Big choices instead of a drop-down.
-function choices(selected) {
+// Tick boxes for what to watch. A check made elsewhere (a phone, the API) is kept as it is.
+function watching(chosen) {
+  const now = chosen.length ? chosen : [WATCH[0].checks];
   const inputs = [];
-  const node = el("div", { class: "choices", role: "radiogroup" }, PRESETS.map((p) => {
-    const input = el("input", { type: "radio", name: "preset", value: p.key, checked: p.key === selected });
-    inputs.push(input);
-    return el("label", { class: "choice" }, input, el("span", {}, el("strong", {}, p.title), el("small", {}, p.hint)));
+  const node = el("div", { class: "ticks" }, WATCH.map((w) => {
+    const input = el("input", { type: "checkbox", value: w.key, checked: now.some((c) => watchKey(c) === w.key) });
+    inputs.push([w, input]);
+    return el("label", { class: "choice" }, input, el("strong", {}, w.title));
   }));
-  return { node, value: () => PRESETS.find((p) => inputs.find((i) => i.checked && i.value === p.key)) };
+  const value = () => inputs.filter(([, i]) => i.checked).map(([w]) => now.find((c) => watchKey(c) === w.key) || w.checks)
+    .concat(now.filter((c) => !WATCH.some((w) => w.key === watchKey(c))));
+  return { node, value, none: () => !inputs.some(([, i]) => i.checked) };
 }
 
 // ---- first screens ----
@@ -324,7 +333,7 @@ function notifyCard(offer) {
     const sub = Notification.permission === "granted" ? await pushSubscription() : null;
     if (!sub) {
       return offer
-        ? say("Get a message when a camera stops", "This device can tell you the moment a camera stops watching.", button("Turn on notifications", turnOnPush, "", "primary"), later())
+        ? say("Get a message when a camera stops", "This device can tell you the moment a camera stops watching, or an alert fires.", button("Turn on notifications", turnOnPush, "", "primary"), later())
         : say(name, "This device is not told when a camera stops watching.", button("Turn on notifications", turnOnPush, "", "primary"));
     }
     await tellServer(sub); // in case the server forgot it
@@ -341,8 +350,9 @@ function notifyCard(offer) {
 
 const TABS = [
   { href: "/cameras", label: "Cameras", icon: "camera", match: /^\/cameras/ },
+  { href: "/alerts", label: "Alerts", icon: "alerts", match: /^\/alerts/ },
   { href: "/events", label: "History", icon: "history", match: /^\/events/ },
-  { href: "/settings", label: "Settings", icon: "settings", match: /^\/(settings|people|tokens|activity)/ },
+  { href: "/settings", label: "Settings", icon: "settings", match: /^\/(settings|people|tokens|activity|actions)/ },
 ];
 
 function tabsBar() {
@@ -402,6 +412,7 @@ async function cameras(body, current) {
   const state = el("div", { role: "status" });
   const list = el("ul", { class: "group" });
   const offer = el("div", {});
+  const mode = el("div", {});
   const add = el("div", {});
   let drawn = null; // redraw only on news, so a row being used does not lose its focus
   const load = async () => {
@@ -409,7 +420,9 @@ async function cameras(body, current) {
     devices.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
     const sum = devices.length ? summary(devices) : null;
     const rows = devices.map(cameraRow);
-    const news = JSON.stringify([sum, rows.map((r) => r.textContent)]);
+    const set = await api("GET", "/api/settings");
+    const { rules } = await api("GET", "/api/rules");
+    const news = JSON.stringify([sum, rows.map((r) => r.textContent), set.home, rules.some((r) => !r.off)]);
     if (news === drawn) return;
     drawn = news;
     const focused = document.activeElement && document.activeElement.getAttribute("data-camera");
@@ -420,12 +433,13 @@ async function cameras(body, current) {
       : el("div", { class: "empty" }, icon("camera", "big"),
         el("h2", {}, "No cameras yet"),
         el("p", {}, owner ? "Turn a spare phone or tablet into a camera. It takes about a minute." : "The owner has not added one yet.")));
+    mode.replaceChildren(rules.some((r) => !r.off) ? modeSwitch(set.home, load) : "");
     add.replaceChildren(owner ? link("/cameras/add", { class: `btn wide ${devices.length ? "" : "primary"}` }, icon("plus"), "Add a camera") : "");
     if (devices.length && !offer.firstChild) offer.append(notifyCard(true)); // nothing to be told about before that
   };
   await load();
   if (!current()) return;
-  body.append(...heading("Cameras"), state, offer, list, add);
+  body.append(...heading("Cameras"), state, mode, offer, list, add);
   keep(current, load);
 }
 
@@ -480,15 +494,16 @@ async function addCamera(body, current) {
   const err = errorLine();
   const name = el("input", { id: "pname", maxlength: 32, required: true, placeholder: "kitchen", autocomplete: "off" });
   const places = ["Front door", "Living room", "Kitchen", "Baby room", "Garage"].filter((p) => !existing.includes(p.toLowerCase()));
-  const picked = choices("presence");
+  const picked = watching([]);
   const step = el("div", {});
   const first = el("form", { class: "card", onsubmit: async (e) => {
     e.preventDefault();
     err.textContent = "";
     const wanted = name.value.trim();
     if (existing.includes(wanted.toLowerCase())) { err.textContent = `There is already a camera called ${wanted}. Choose another name.`; return; }
+    if (picked.none()) { err.textContent = "Tick at least one thing to look for."; return; }
     try {
-      const invite = await api("POST", "/api/device-invites", { name: wanted, checks: picked.value().checks });
+      const invite = await api("POST", "/api/device-invites", { name: wanted, checks: picked.value() });
       step.replaceChildren(el("p", { class: "muted" }, "Step 2 of 2"), pairing(current, invite, wanted, false));
       window.scrollTo(0, 0);
     } catch (x) { err.textContent = capital(x.message); }
@@ -520,12 +535,15 @@ async function camera(body, current, id) {
   const err = errorLine();
   const pause = el("div", {});
   const past = el("div", {});
+  const areas = el("div", {});
+  const stricter = el("div", {});
   let drawn = null;
   const draw = () => {
     const s = status(d);
-    const rows = [["Looks for", d.checks.map(looksFor).join(", ") || "Nothing"]];
+    const rows = [["Looks for", d.checks.map(looksFor).map((t, i) => (i ? t[0].toLowerCase() + t.slice(1) : t)).join(", ") || "Nothing"]];
     if (d.battery !== undefined) rows.push(["Phone battery", `${d.battery}%, ${d.charging ? "charging" : "not charging"}`]);
-    const news = JSON.stringify([d.name, s, rows, paused(d)]);
+    if (d.photos) rows.push(["Photos", "One with each alert"]);
+    const news = JSON.stringify([d.name, s, rows, paused(d), d.areas, d.strict]);
     if (news === drawn) return;
     drawn = news;
     title.textContent = d.name;
@@ -533,6 +551,8 @@ async function camera(body, current, id) {
     state.replaceChildren(banner(s.kind, s.title, s.line));
     facts.replaceChildren(...rows.map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, v))));
     past.replaceChildren(link(`/events?camera=${encodeURIComponent(d.name)}`, { class: "btn wide" }, icon("history"), "See what it saw"));
+    areas.replaceChildren(areaCard(d, owner, url, load, err));
+    stricter.replaceChildren(owner ? strictCard(d, url, load, err) : "");
     pause.replaceChildren(owner ? action(paused(d) ? "Turn alerts back on" : "Pause alerts for 1 hour", async () => {
       await api("PATCH", url, { pause_minutes: paused(d) ? 0 : 60 });
       await load();
@@ -545,13 +565,14 @@ async function camera(body, current, id) {
     draw();
   };
   draw();
-  body.append(link("/cameras", { class: "back" }, "‹ ", "Cameras"), title, state, facts, past, pause, err);
-  if (owner) body.append(manage(current, () => d, url, load));
+  body.append(link("/cameras", { class: "back" }, "‹ ", "Cameras"), title, state, facts, stricter, past, pause, err);
+  if (owner) body.append(manage(current, () => d, url, load, areas));
+  else body.append(areas);
   keep(current, load);
 }
 
 // Everything that changes a camera, behind one line.
-function manage(current, device, url, load) {
+function manage(current, device, url, load, areas) {
   const d = device();
   const saved = el("p", { class: "saved", role: "status" });
   const nameErr = errorLine();
@@ -563,19 +584,17 @@ function manage(current, device, url, load) {
     catch (x) { nameErr.textContent = capital(x.message); }
   } }, el("label", { for: "rename", class: "big" }, "Name"), name, nameErr, el("button", { type: "submit" }, "Save the name"), saved);
 
-  const preset = presetOf(d.checks);
-  const picked = choices(preset && preset.key);
+  const picked = watching(d.chosen);
   const checksErr = errorLine();
   const checksSaved = el("p", { class: "saved", role: "status" });
   const what = el("form", { class: "card", onsubmit: async (e) => {
     e.preventDefault();
     checksErr.textContent = checksSaved.textContent = "";
-    const p = picked.value();
-    if (!p) { checksErr.textContent = "Choose one first."; return; }
-    try { await api("PUT", `${url}/checks`, { checks: p.checks }); await load(); checksSaved.textContent = "Saved. The phone has been told."; }
+    if (picked.none()) { checksErr.textContent = "Tick at least one."; return; }
+    try { await api("PUT", `${url}/checks`, { checks: picked.value() }); await load(); checksSaved.textContent = "Saved. The phone has been told."; }
     catch (x) { checksErr.textContent = capital(x.message); }
   } }, el("p", { class: "big" }, "What should it look for?"),
-    preset ? "" : el("p", { class: "muted" }, "It has its own setup, made on the phone. Saving a choice here replaces the areas and lines drawn there."),
+    el("p", { class: "muted" }, "Your alerts add what they need by themselves."),
     picked.node, checksErr, el("button", { type: "submit" }, "Save this choice"), checksSaved);
 
   const linkErr = errorLine();
@@ -597,18 +616,50 @@ function manage(current, device, url, load) {
       el("button", { type: "button", onclick: ask }, "Keep it")),
     removeErr);
   ask();
-  return el("details", { class: "more" }, el("summary", {}, "Change this camera"), rename, what, again, remove);
+  return el("details", { class: "more" }, el("summary", {}, "Change this camera"), rename, what, areas, again, remove);
+}
+
+// Areas and lines are drawn on the phone, where the picture is. Here they are listed and can be removed.
+function areaCard(d, owner, url, load, err) {
+  const what = (c) => `${c.type === "zone" ? "Area" : "Line"} “${c.params.name}”, for ${c.params.label && c.params.label !== "person" ? c.params.label + "s" : "people"}`;
+  const drawn = d.areas.filter((c) => c.type === "zone" || c.type === "line_crossing");
+  return el("div", { class: "card" }, el("p", { class: "big" }, "Only one part of the picture"),
+    el("p", { class: "muted" }, "To watch only the driveway, or to know who crossed the gate: on that phone tap “Show picture and setup”."),
+    drawn.map((c) => el("div", { class: "line" }, el("span", { class: "grow" }, what(c)),
+      owner ? action("Remove", async () => { await api("PUT", `${url}/areas`, { areas: d.areas.filter((a) => a.id !== c.id) }); await load(); }, {}, err) : "")));
+}
+
+// Where "that was wrong" made this camera stricter, and the way back.
+function strictCard(d, url, load, err) {
+  const list = Object.entries(d.strict || {});
+  if (!list.length) return "";
+  return el("div", { class: "card" }, el("p", { class: "big" }, "Stricter after false alarms"),
+    list.map(([thing, n]) => el("div", { class: "line" }, el("span", { class: "grow" }, `${capital(thingName(thing))}: ${n} ${n === 1 ? "step" : "steps"}`),
+      action("Back to normal", async () => { await api("POST", `${url}/feedback`, { thing, delta: 0 }); await load(); }, {}, err))));
 }
 
 // ---- history ----
 
-const STREAM_TYPES = ["event", "device_online", "device_offline", "device_status", "camera_lost", "camera_back", "battery_low"];
+const STREAM_TYPES = ["event", "device_online", "device_offline", "device_status", "camera_lost", "camera_back", "battery_low", "alert", "action_failed"];
+
+// What a history entry noticed, in the word a rule uses; "" when "that was wrong" has no meaning for it.
+function noticed(e) {
+  if (e.type === "alert") return e.detail;
+  if (e.type !== "event" || !e.event) return "";
+  const { type, state, count } = e.event;
+  if (type === "line_crossing") return state === "in" || state === "out" ? `line:${e.label}` : "";
+  if (state === "count") return count > 0 ? "person" : "";
+  if (state !== "present") return "";
+  return { person_presence: "person", motion: "motion", object: e.label, zone: `area:${e.label}` }[type] || "";
+}
 
 // A sentence for one thing that happened; "" for connection chatter nobody needs to read.
 function sentence(e) {
   if (e.type === "camera_lost") return `Stopped watching: ${e.detail}`;
   if (e.type === "camera_back") return "Watching again";
   if (e.type === "battery_low") return `Battery low: ${e.detail} left`;
+  if (e.type === "alert") return `Alert: ${thingName(e.detail, e.label)}`;
+  if (e.type === "action_failed") return `“${e.detail}” did not answer`;
   if (e.type !== "event" || !e.event) return "";
   const { type, state, count, ms } = e.event;
   const place = e.label ? ` (${e.label})` : "";
@@ -621,7 +672,7 @@ function sentence(e) {
   if (type === "motion") return here ? "Movement" : "Movement stopped";
   if (type === "zone") return here ? `Someone entered${place}` : `Area empty again${place}`;
   if (type === "person_presence") return here ? "Someone appeared" : "Nobody there any more";
-  if (type === "object") return here ? `Saw something${place}` : `Gone${place}`;
+  if (type === "object") return here ? `Saw a ${e.label || "thing"}` : `No ${e.label || "thing"} any more`;
   return `${type.replace(/_/g, " ")} ${state}${place}`;
 }
 
@@ -634,15 +685,52 @@ function dayName(ms) {
 
 const PAGE = 20;
 
+// One line of history. The owner can tap a detection to say it was wrong.
+function historyRow(e, cameraID) {
+  const words = el("span", { class: "grow" }, el("strong", {}, sentence(e)), el("small", {}, e.device));
+  const row = [el("time", {}, clock(e.t)), words];
+  if (e.photo) {
+    const src = `/api/photos/${encodeURIComponent(e.photo)}`;
+    const shot = el("a", { href: src, target: "_blank", rel: "noopener", class: "shot" }, el("img", { src, alt: `Photo from ${e.device} at ${clock(e.t)}`, loading: "lazy" }));
+    shot.firstChild.addEventListener("error", () => shot.remove()); // kept for a week, or deleted
+    row.push(shot);
+  }
+  const thing = noticed(e);
+  if (me.role !== "owner" || !thing || !cameraID) return el("li", { class: e.type === "alert" ? "item alert" : "item" }, row);
+  const note = el("p", { class: "muted", role: "status" });
+  const err = errorLine();
+  const url = `/api/devices/${encodeURIComponent(cameraID)}/feedback`;
+  const wrong = el("div", { class: "wrong" });
+  const ask = () => wrong.replaceChildren(action("That was wrong", async () => {
+    const r = await api("POST", url, { thing, delta: 1 });
+    note.textContent = r.level >= r.max ? "Noted. This camera is now as strict as it gets." : "Noted. This camera is now a bit stricter.";
+    wrong.replaceChildren(note, action("Undo", async () => { await api("POST", url, { thing, delta: -1 }); ask(); }, {}, err));
+  }, {}, err), err);
+  ask();
+  return el("li", {}, el("details", { open: e.type === "alert" }, el("summary", { class: e.type === "alert" ? "item alert" : "item" }, row), wrong));
+}
+
+// Today in one sentence.
+async function todayCard() {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  const { text, cameras: seen } = await api("GET", `/api/summary?tz=${encodeURIComponent(tz)}`);
+  if (!seen.length) return "";
+  const per = seen.map((c) => el("li", {}, `${c.name}: ${Object.entries(c.seen).map(([thing, n]) => `${thingName(thing)} ${n}×`).join(", ")}`));
+  return el("div", { class: "card today" }, el("p", { class: "big" }, text), el("details", {}, el("summary", {}, "By camera"), el("ul", {}, per)));
+}
+
 async function events(body, current) {
   const only = new URLSearchParams(location.search).get("camera") || "";
-  const { events: past } = await api("GET", "/api/events?limit=500");
+  const [{ events: past }, devices, today] = await Promise.all([api("GET", "/api/events?limit=500"), devicesNow(), only ? "" : todayCard()]);
   if (!current()) return;
+  const ids = new Map(devices.map((d) => [d.name, d.id]));
   const wanted = (e) => sentence(e) && (!only || e.device === only);
   const all = (past || []).filter(wanted).sort((a, b) => b.t - a.t);
   let limit = PAGE;
   const list = el("div", { "aria-live": "polite" });
   const more = el("button", { type: "button", class: "wide", onclick: () => { limit += PAGE; draw(); } }, "Show more");
+  const rows = new Map(); // a row is built once, so what was opened or answered stays as it was
+  const row = (e) => rows.get(e) || rows.set(e, historyRow(e, ids.get(e.device))).get(e);
   const draw = () => {
     const groups = [];
     let day = "";
@@ -651,14 +739,13 @@ async function events(body, current) {
         day = dayName(e.t);
         groups.push(el("h2", {}, day), el("ul", { class: "group" }));
       }
-      groups[groups.length - 1].append(el("li", { class: "item" }, el("time", {}, clock(e.t)),
-        el("span", { class: "grow" }, el("strong", {}, sentence(e)), el("small", {}, e.device))));
+      groups[groups.length - 1].append(row(e));
     }
     list.replaceChildren(...(groups.length ? groups : [el("div", { class: "empty" }, icon("history", "big"), el("p", {}, "Nothing has happened yet."))]));
     more.hidden = all.length <= limit;
   };
   draw();
-  body.append(...heading("History"), only ? el("p", {}, `Only ${only}. `, link("/events", {}, "Show all cameras")) : "", list, more);
+  body.append(...heading("History"), only ? el("p", {}, `Only ${only}. `, link("/events", {}, "Show all cameras")) : "", today, list, more);
   stream = new EventSource("/api/stream");
   for (const type of STREAM_TYPES) {
     stream.addEventListener(type, (m) => {
@@ -677,10 +764,13 @@ async function settings(body) {
   const row = (path, title, hint) => el("li", {}, link(path, { class: "item" }, el("span", { class: "grow" }, el("strong", {}, title), el("small", {}, hint)), icon("chevron", "faint")));
   body.append(...heading("Settings"), notifyCard(false));
   if (owner) {
-    body.append(el("ul", { class: "group" },
+    const set = await api("GET", "/api/settings");
+    body.append(summaryCard(set), el("ul", { class: "group" },
+      row("/actions", "Actions", "Switch on a light, or tell another program"),
       row("/people", "People", "Let someone else see the cameras"),
       row("/tokens", "Other programs", "Keys for home automation"),
       row("/activity", "Activity log", "Who did what, and when")));
+    if (set.photos) body.append(photosCard(set.photos));
   }
   body.append(el("div", { class: "card" },
     el("p", {}, `Signed in as ${me.name}${owner ? ", the owner." : ". You can look, not change."}`),
@@ -751,7 +841,10 @@ const VIEWS = [
   { path: "/cameras", title: "Cameras", load: cameras },
   { under: /^\/cameras\/add$/, title: "Add a camera", load: addCamera, owner: true },
   { under: /^\/cameras\/([A-Za-z0-9_-]+)$/, title: "Camera", load: camera },
+  { path: "/alerts", title: "Alerts", load: alerts },
+  { under: /^\/alerts\/([A-Za-z0-9_-]+)$/, title: "Alert", load: alertForm, owner: true },
   { path: "/events", title: "History", load: events },
+  { path: "/actions", title: "Actions", load: actions, owner: true },
   { path: "/settings", title: "Settings", load: settings },
   { path: "/people", title: "People", load: people, owner: true },
   { path: "/tokens", title: "Other programs", load: tokens, owner: true },

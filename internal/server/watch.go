@@ -161,6 +161,7 @@ func (s *Server) runWatcher(ctx context.Context) {
 			return
 		case <-t.C:
 			s.checkCameras(s.now())
+			s.sendSummary(s.now())
 		}
 	}
 }

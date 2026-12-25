@@ -19,9 +19,11 @@ const (
 	TypeDeviceOnline  = "device_online"
 	TypeDeviceOffline = "device_offline"
 	TypeDeviceStatus  = "device_status"
-	TypeCameraLost    = "camera_lost" // camhub serve: a camera that was watching stopped (Detail says why)
-	TypeCameraBack    = "camera_back" // ... and watches again
-	TypeBatteryLow    = "battery_low" // camhub serve: a camera phone is running out and not charging (Detail: "15%")
+	TypeCameraLost    = "camera_lost"   // camhub serve: a camera that was watching stopped (Detail says why)
+	TypeCameraBack    = "camera_back"   // ... and watches again
+	TypeBatteryLow    = "battery_low"   // camhub serve: a camera phone is running out and not charging (Detail: "15%")
+	TypeAlert         = "alert"         // camhub serve: a rule fired (Detail: what was noticed)
+	TypeActionFailed  = "action_failed" // camhub serve: an address a rule calls did not answer (Detail: its name)
 )
 
 // Envelope is what consumers (stdout, SSE, webhooks) receive.
@@ -36,6 +38,8 @@ type Envelope struct {
 	Label    string                     `json:"label,omitempty"`  // object label, or the name of a zone or line
 	Checks   []protocol.Check           `json:"checks,omitempty"`
 	State    map[string]json.RawMessage `json:"state,omitempty"`
+	Photo    string                     `json:"photo,omitempty"`  // alert: the id of its picture, under /api/photos/
+	Notify   bool                       `json:"notify,omitempty"` // alert: people are to be told
 }
 
 // DeviceInfo is the current picture of one online device.

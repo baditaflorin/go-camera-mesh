@@ -91,6 +91,13 @@ type Device struct {
 	CreatedBy  string           `json:"created_by,omitempty"`
 	Watched    bool             `json:"watched,omitempty"`     // it has watched at least once: going quiet is worth an alert
 	MutedUntil int64            `json:"muted_until,omitempty"` // ms; no alerts about this camera before then
+	// Areas are the zones, lines and lights checks drawn on the phone.
+	Areas []protocol.Check `json:"areas,omitempty"`
+	// Strict counts, per thing, how often the owner said "that was wrong".
+	Strict map[string]int `json:"strict,omitempty"`
+	// Sent is what the phone was last told to run: Checks, what the rules need, and Areas, tightened by Strict.
+	Sent   []protocol.Check `json:"sent,omitempty"`
+	Photos bool             `json:"photos,omitempty"` // a rule takes photos with this camera: its phone says so
 }
 
 type invite struct {
@@ -120,6 +127,9 @@ type data struct {
 	Tokens   map[string]*Token   `json:"tokens"`           // key: id
 	Pushes   map[string]*Push    `json:"pushes,omitempty"` // key: hash of the address
 	PushKey  string              `json:"push_key,omitempty"`
+	Rules    map[string]*Rule    `json:"rules,omitempty"`
+	Actions  map[string]*Action  `json:"actions,omitempty"`
+	Settings Settings            `json:"settings"`
 }
 
 type Store struct {
@@ -150,6 +160,8 @@ func Open(dir string) (*Store, error) {
 	s.d.Invites = orEmpty(s.d.Invites)
 	s.d.Tokens = orEmpty(s.d.Tokens)
 	s.d.Pushes = orEmpty(s.d.Pushes)
+	s.d.Rules = orEmpty(s.d.Rules)
+	s.d.Actions = orEmpty(s.d.Actions)
 	var err error
 	if s.dummy, err = hashPassword("dummy password for timing"); err != nil {
 		return nil, err
@@ -660,6 +672,12 @@ func (s *Store) MuteDevice(id string, until int64) (*Device, error) {
 	return cloneDevice(d), s.saveLocked()
 }
 
+func sameChecks(a, b []protocol.Check) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
 func cloneDevice(d *Device) *Device {
 	c := *d
 	c.SecretHash = ""
@@ -744,6 +762,11 @@ func (s *Store) RevokeDevice(id string) error {
 		return ErrNotFound
 	}
 	delete(s.d.Devices, id)
+	for rid, r := range s.d.Rules { // rules about this camera only go with it
+		if r.CameraID == id {
+			delete(s.d.Rules, rid)
+		}
+	}
 	return s.saveLocked()
 }
 

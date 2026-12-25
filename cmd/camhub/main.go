@@ -481,7 +481,7 @@ func (w *webhookSink) matches(e hub.Envelope) bool {
 		return w.filter.matchEvent(e)
 	}
 	switch e.Type {
-	case hub.TypeDeviceOnline, hub.TypeDeviceOffline, hub.TypeCameraLost, hub.TypeCameraBack, hub.TypeBatteryLow:
+	case hub.TypeDeviceOnline, hub.TypeDeviceOffline, hub.TypeCameraLost, hub.TypeCameraBack, hub.TypeBatteryLow, hub.TypeAlert, hub.TypeActionFailed:
 		return true
 	}
 	return false

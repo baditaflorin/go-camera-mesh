@@ -213,6 +213,15 @@ password (12 characters or more): you are the owner. Then:
 2. **Settings**, **People**: *Make an invite link* gives a one-time link for a viewer (or another owner).
 3. **Settings**, **Other programs**: *Make a key* gives a read-only key for Home Assistant, n8n or scripts (`/api/stream`, `/api/events`, `/api/devices`).
 
+Then make it useful (needs camhub v0.10.0 or newer):
+
+- **Alerts**, **Add an alert**: *when* a camera *sees* a person, car, dog, cat, bicycle or bird, *then* notify you, add a
+  photo, beep, say something, or call a web address (**Settings**, **Actions**). The **Home / Away** switch quiets them.
+- Only the driveway, or who crossed the gate: on that phone tap **Show picture and setup**, then **Watch one area only**
+  or **Notice who crosses a line**.
+- A false alarm: tap **That was wrong** in **History**. A daily summary: **Settings**.
+- Video never leaves the phone. A still photo does, only if you tick **Add a photo** on an alert.
+
 To keep it running: `deploy/camhub.service` (systemd) or the `Dockerfile` in this repository. Details, the security
 model and every route are in [SERVER.md](SERVER.md). Lost your password? Restart with `-owner-link` and open the link it prints.
 

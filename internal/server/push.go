@@ -57,6 +57,7 @@ type notification struct {
 	Tag   string `json:"tag"` // one per camera: "watching again" replaces "not watching"
 	Alert bool   `json:"alert,omitempty"`
 	URL   string `json:"url"`
+	Image string `json:"image,omitempty"`
 }
 
 func notificationFor(e hub.Envelope) (notification, bool) {
@@ -72,6 +73,15 @@ func notificationFor(e hub.Envelope) (notification, bool) {
 	case hub.TypeBatteryLow:
 		n.Tag, n.Alert = "battery:"+e.Device, true
 		n.Title, n.Body = e.Device+" is running out of battery", e.Detail+" left and not charging. Plug the phone in."
+	case hub.TypeAlert:
+		if !e.Notify {
+			return n, false
+		}
+		n.Tag, n.Alert, n.URL = "alert:"+e.Device+":"+e.Detail, true, "/events"
+		n.Title = phrase(e.Detail, e.Label) + " at " + e.Device
+		if e.Photo != "" {
+			n.Image = "/api/photos/" + e.Photo
+		}
 	default:
 		return n, false
 	}
@@ -96,21 +106,23 @@ func (s *Server) sendPush(ctx context.Context, p store.Push, n notification) err
 // deliverPushes follows the bus for the life of the server. Each send runs on its own, a few at a time,
 // so a slow push service does not hold back the others.
 func (s *Server) deliverPushes(events <-chan hub.Envelope) {
-	slots := make(chan struct{}, 8)
 	for e := range events {
-		n, ok := notificationFor(e)
-		if !ok {
-			continue
+		if n, ok := notificationFor(e); ok {
+			s.notifyAll(n)
 		}
-		for _, p := range s.Store.Pushes() {
-			slots <- struct{}{}
-			go func() {
-				defer func() { <-slots }()
-				if err := s.sendPush(context.Background(), p, n); err != nil {
-					s.log.Warn("notification not delivered", "camera", e.Device, "err", err)
-				}
-			}()
-		}
+	}
+}
+
+// notifyAll sends one notification to every browser that asked.
+func (s *Server) notifyAll(n notification) {
+	for _, p := range s.Store.Pushes() {
+		s.pushSlots <- struct{}{}
+		go func() {
+			defer func() { <-s.pushSlots }()
+			if err := s.sendPush(context.Background(), p, n); err != nil {
+				s.log.Warn("notification not delivered", "about", n.Tag, "err", err)
+			}
+		}()
 	}
 }
 

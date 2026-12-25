@@ -29,7 +29,17 @@ const stamp = () => `${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s`;
 const log = (...a) => console.log(stamp(), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A browser step that never returns (a crashed or frozen tab) must fail the run, not hang it.
+const STALL_MS = 5 * 60_000;
+let lastCheck = Date.now();
+setInterval(() => {
+  if (Date.now() - lastCheck < STALL_MS) return;
+  console.log(`FAIL  nothing finished for ${STALL_MS / 60_000} minutes, after: ${results.at(-1)?.name ?? "the start"}`);
+  process.exit(3);
+}, 15_000).unref();
+
 function check(scenario, name, ok, detail = "") {
+  lastCheck = Date.now();
   results.push({ scenario, name, ok, detail });
   console.log(`${stamp()} ${ok ? "PASS" : "FAIL"}  [${scenario}] ${name}${!ok && detail ? `\n          ${detail}` : ""}`);
   return ok;
@@ -198,6 +208,7 @@ async function newPage(browser, link, { fake = true, label, routePhoto = false }
   const requests = [];
   page.on("request", (r) => requests.push(r.url()));
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("crash", () => console.log(`      the page crashed: ${label}`));
   // The TURN credential service only answers the deployed origin, so from 127.0.0.1 the browser logs a
   // CORS error and the page falls back to STUN. That is expected here, not a failure.
   const expected = (t) => /turn\.0docker\.com\/credentials|net::ERR_FAILED/.test(t);
@@ -479,7 +490,7 @@ class Serve {
     this.setupLink = null;
   }
   async start() {
-    this.proc = spawn(HUB_BIN, ["serve", "-listen", `127.0.0.1:${this.port}`, "-data", this.dir, "-alert-after", "8s", "-push-host", `127.0.0.1:${PUSH_PORT}`], { env: { ...process.env } });
+    this.proc = spawn(HUB_BIN, ["serve", "-listen", `127.0.0.1:${this.port}`, "-data", this.dir, "-alert-after", "8s", "-push-host", `127.0.0.1:${PUSH_PORT}`, "-actions-allow-private"], { env: { ...process.env } });
     const onData = (buf) => {
       for (const line of buf.toString().split("\n")) {
         if (!line.trim()) continue;
@@ -518,7 +529,7 @@ async function waitFor(fn, ms, what) {
 }
 
 // Every dashboard view has its own address. [tab label, path, heading]
-const VIEWS = [["History", "/events", "History"], ["Settings", "/people", "People"], ["Settings", "/tokens", "Other programs"], ["Settings", "/activity", "Activity log"], ["Settings", "/settings", "Settings"], ["Cameras", "/cameras", "Cameras"]];
+const VIEWS = [["History", "/events", "History"], ["Settings", "/people", "People"], ["Settings", "/tokens", "Other programs"], ["Settings", "/activity", "Activity log"], ["Settings", "/settings", "Settings"], ["Cameras", "/cameras", "Cameras"], ["Alerts", "/alerts", "Alerts"], ["Settings", "/actions", "Actions"]];
 // how a person gets to each view: a tab, then maybe a row in Settings
 async function openView(page, label, p, heading) {
   await page.getByRole("tab", { name: label, exact: true }).click({ timeout: 5_000 });
@@ -531,6 +542,144 @@ async function viewState(page, label, heading) {
   const selected = await page.getByRole("tab", { name: label, exact: true }).getAttribute("aria-selected").catch(() => null);
   const errors = (await page.locator("#app .err").allInnerTexts()).map((t) => t.trim()).filter(Boolean);
   return { ok: ok && selected === "true" && errors.length === 0, detail: `heading=${ok} selected=${selected} errors=${errors.join(";")} url=${new URL(page.url()).pathname}` };
+}
+
+const ACTION_PORT = 9911;
+
+// The ten alert features, driven the way a person would: the real phone page with a fake camera picture,
+// the real dashboard, a real push message and a real call to "another program".
+async function alertFlows({ S, srv, owner, phone, pushService, shows, kitchen }) {
+  const hook = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      try { hook.push({ path: req.url, ...JSON.parse(body) }); } catch { /* not ours */ }
+      res.end();
+    });
+  });
+  await new Promise((r) => server.listen(ACTION_PORT, "127.0.0.1", r));
+  const api = (method, p, body) => apiIn(owner, method, p, body);
+  const events = async () => (await api("GET", "/api/events?limit=500")).json?.events ?? [];
+  const alertsSince = async (t) => (await events()).filter((e) => e.type === "alert" && e.t >= t);
+  const personGone = async () => {
+    await scene(phone, { mode: "flat", level: 0.55 });
+    return waitFor(async () => (await kitchen())?.state?.presence?.present === false, 60_000);
+  };
+  try {
+    await personGone();
+
+    // an action: another program to call
+    await owner.getByRole("tab", { name: "Settings" }).click();
+    await owner.locator('a.item[href="/actions"]').click();
+    await owner.fill("#aname", "porch light");
+    await owner.fill("#aurl", `http://127.0.0.1:${ACTION_PORT}/hook/SECRETPART`);
+    await owner.getByRole("button", { name: "Add the action" }).click();
+    check(S, "an action is added, showing only where it goes", (await shows(owner, "porch light")) && (await owner.getByText("SECRETPART").count()) === 0);
+    await owner.getByRole("button", { name: "Test" }).click();
+    check(S, "  ... and can be tried", (await shows(owner, "porch light answered.")) && hook.at(-1)?.type === "test");
+
+    // an alert, made on one screen
+    await owner.getByRole("tab", { name: "Alerts" }).click();
+    check(S, "with no alert the screen offers to add one", await shows(owner, "No alerts yet"));
+    await owner.getByRole("link", { name: "Add an alert" }).click();
+    await owner.getByRole("checkbox", { name: /Add a photo/ }).check();
+    await owner.getByRole("checkbox", { name: /Beep on that camera/ }).check();
+    await owner.getByRole("checkbox", { name: /Say something/ }).check();
+    await owner.locator("#act").selectOption({ label: "porch light" });
+    await owner.screenshot({ path: path.join(OUT, "alert-new.png"), fullPage: true });
+    await owner.getByRole("button", { name: "Save the alert" }).click();
+    check(S, "the alert is listed in plain words", (await shows(owner, "A person · any camera")) && (await shows(owner, /Tell me, take a photo, beep, speak, porch light/)));
+    check(S, "the phone is told that alerts take photos", await shows(phone.page, "When an alert fires, this camera sends one photo to your camhub.", 30_000));
+
+    // home: quiet
+    await owner.getByRole("button", { name: "Home", exact: true }).click();
+    check(S, "Home says the alerts are quiet", await shows(owner, "Alerts are quiet while you are home."));
+    await owner.screenshot({ path: path.join(OUT, "alerts-home.png") });
+    let t0 = Date.now();
+    let pushed = pushService.got.length;
+    await scene(phone, { mode: "person", x: 0.7 });
+    const seenAtHome = await waitFor(async () => (await events()).find((e) => e.type === "event" && e.event?.state === "present" && e.event?.type === "person_presence" && e.t >= t0), 60_000);
+    await phone.page.waitForTimeout(3000);
+    check(S, "at home a person is recorded but nothing fires", !!seenAtHome && (await alertsSince(t0)).length === 0 && pushService.got.length === pushed && hook.length === 1);
+    await personGone();
+
+    // away: everything the alert says happens
+    await owner.getByRole("button", { name: "Away", exact: true }).click();
+    check(S, "Away turns them on", await shows(owner, "Alerts are on."));
+    t0 = Date.now();
+    pushed = pushService.got.length;
+    await scene(phone, { mode: "person", x: 0.7 });
+    check(S, "the phone says it took a photo, and reacts", await shows(phone.page, /Took a photo for your alert\./, 60_000));
+    await phone.page.screenshot({ path: path.join(OUT, "phone-reacts.png") });
+    const alert = await waitFor(async () => (await alertsSince(t0))[0], 30_000);
+    check(S, "the alert reaches history with its photo", !!alert?.photo && alert.detail === "person", JSON.stringify(alert));
+    const note = await waitFor(() => pushService.got.slice(pushed).find((g) => g.message?.title === "Someone at kitchen"), 20_000);
+    check(S, "  ... and is sent as a notification with the picture", !!note && note.message.image === `/api/photos/${alert?.photo}` && note.message.url === "/events", JSON.stringify(note?.message));
+    check(S, "  ... and calls the action", !!(await waitFor(() => hook.find((h) => h.type === "alert" && h.camera === "kitchen" && h.path === "/hook/SECRETPART"), 20_000)), JSON.stringify(hook.slice(-1)));
+    check(S, "the photo needs a login", (await fetch(`${srv.base}/api/photos/${alert?.photo}`)).status === 401);
+
+    // history: the photo, that was wrong, today's summary
+    await owner.getByRole("tab", { name: "History" }).click();
+    check(S, "History shows the alert", await shows(owner, "Alert: a person"));
+    const loaded = await waitFor(() => owner.evaluate(() => [...document.querySelectorAll(".shot img")].some((i) => i.complete && i.naturalWidth > 0)), 15_000);
+    check(S, "  ... with its picture", !!loaded);
+    check(S, "History starts with today in one sentence", await shows(owner, /Today: \d+ visits? by (a person|people)\./));
+    await owner.screenshot({ path: path.join(OUT, "alert-history.png") });
+    await owner.locator("li:has(.shot) button", { hasText: "That was wrong" }).first().click();
+    check(S, "that was wrong makes the camera stricter", (await shows(owner, "This camera is now a bit stricter.")) && (await kitchen())?.strict?.person === 1);
+    const id = (await kitchen()).id;
+    await owner.goto(`${srv.base}/cameras/${id}`);
+    await owner.getByRole("button", { name: "Back to normal" }).click();
+    check(S, "  ... and it can go back to normal", !!(await waitFor(async () => !(await kitchen())?.strict, 10_000)));
+
+    // more to watch for
+    await owner.getByText("Change this camera").click();
+    await owner.getByRole("checkbox", { name: "Cars" }).check();
+    await owner.getByRole("button", { name: "Save this choice" }).click();
+    check(S, "a camera can watch for cars as well", !!(await waitFor(async () => (await kitchen())?.checks?.some((c) => c.type === "object" && c.params?.label === "car"), 15_000)) && !!(await waitFor(() => phone.page.getByText(/a car/).count(), 30_000)));
+
+    // an area drawn on the phone
+    await phone.page.getByRole("button", { name: "Show picture and setup" }).click({ timeout: 60_000, noWaitAfter: true });
+    await phone.page.getByRole("button", { name: "Watch one area only" }).click({ timeout: 60_000, noWaitAfter: true });
+    await phone.page.getByRole("button", { name: "Door" }).click({ timeout: 60_000, noWaitAfter: true });
+    const stage = phone.page.locator(".cam-stage");
+    await stage.scrollIntoViewIfNeeded();
+    const box = await stage.boundingBox();
+    await phone.page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
+    await phone.page.mouse.down();
+    await phone.page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.8, { steps: 4 });
+    await phone.page.mouse.up();
+    const area = await waitFor(async () => (await kitchen())?.areas?.find((a) => a.params?.name === "Door"), 30_000);
+    check(S, "an area drawn on the phone is kept by the server", !!area, JSON.stringify((await kitchen())?.areas));
+    await phone.page.screenshot({ path: path.join(OUT, "phone-area.png"), fullPage: true });
+    await owner.goto(`${srv.base}/alerts/new`);
+    check(S, "  ... and an alert can be about it", (await owner.locator('#thing option[value="area:Door"]').count()) === 1);
+    await owner.goto(`${srv.base}/cameras/${id}`);
+    await owner.getByText("Change this camera").click();
+    await owner.getByRole("button", { name: "Remove", exact: true }).click();
+    check(S, "  ... and removed from here, on the phone too", !!(await waitFor(async () => (await kitchen())?.areas?.length === 0, 15_000)) && !!(await waitFor(async () => (await phone.page.getByText("zone: Door").count()) === 0, 30_000)));
+
+    // the daily summary
+    await owner.goto(`${srv.base}/settings`);
+    await owner.getByRole("checkbox", { name: /Daily summary/ }).check();
+    check(S, "the daily summary can be switched on", await shows(owner, "You get it every day at 21:00."));
+    check(S, "  ... and Settings says how many photos are kept", await shows(owner, /alert photos? (is|are) kept here/));
+    await owner.screenshot({ path: path.join(OUT, "alert-settings.png"), fullPage: true });
+    await owner.getByRole("button", { name: /^Delete (it|them all)$/ }).click();
+    check(S, "  ... and deletes them when asked", !!(await waitFor(async () => (await api("GET", "/api/settings")).json?.photos === 0, 10_000)));
+
+    // removing the alert
+    await owner.getByRole("tab", { name: "Alerts" }).click();
+    await owner.getByRole("link", { name: /A person/ }).click();
+    await owner.getByRole("button", { name: "Delete this alert" }).click();
+    await owner.getByRole("button", { name: "Yes, delete it" }).click();
+    check(S, "an alert can be deleted", (await shows(owner, "No alerts yet")) && !!(await waitFor(async () => !(await kitchen())?.photos, 10_000)));
+    await owner.getByRole("tab", { name: "Cameras" }).click();
+  } finally {
+    await scene(phone, { mode: "flat", level: 0.55 }).catch(() => {});
+    server.close();
+  }
 }
 
 async function serve(browser) {
@@ -705,7 +854,7 @@ async function serve(browser) {
 
     // change what it looks for, then its name, from the dashboard
     await owner.getByText("Change this camera").click();
-    await owner.getByText("People and movement").click();
+    await owner.getByRole("checkbox", { name: "Any movement" }).check();
     await owner.getByRole("button", { name: "Save this choice" }).click();
     check(S, "what a camera looks for can be changed from here", (await shows(owner, "Saved. The phone has been told.")) && !!(await waitFor(async () => (await kitchen())?.checks?.some((c) => c.type === "motion"), 15_000)));
     await owner.fill("#rename", "pantry");
@@ -779,6 +928,8 @@ async function serve(browser) {
     check(S, "the service worker shows the notification", shownNote?.title === "kitchen is not watching" && shownNote.body === "The phone is offline.", JSON.stringify(shownNote));
     const dm = await fetch(`${srv.base}/app.webmanifest`);
     check(S, "the dashboard can be installed (manifest, icon, service worker)", dm.headers.get("content-type") === "application/manifest+json" && (await dm.json()).display === "standalone" && (await fetch(`${srv.base}/icon-192.png`)).ok && /javascript/.test((await fetch(`${srv.base}/sw.js`)).headers.get("content-type") ?? ""));
+
+    await alertFlows({ S, srv, owner, phone, pushService, shows, kitchen });
 
     await owner.getByRole("tab", { name: "History" }).click();
     check(S, "History lists both", (await shows(owner, "Stopped watching: the phone is offline")) && (await shows(owner, "Watching again")));

@@ -49,6 +49,9 @@ type Config struct {
 	AlertAfter time.Duration
 	// PushHosts are extra push services (host or host:port) notifications may be sent to.
 	PushHosts []string
+	// ActionsAllowPrivate lets rules call http and addresses that are not on the public internet (a
+	// camhub at home talking to Home Assistant on the same network).
+	ActionsAllowPrivate bool
 	// TrustedProxies are the proxy addresses whose X-Forwarded-For is believed (behind-a-proxy mode only).
 	TrustedProxies []netip.Prefix
 	DataDir        string
@@ -72,6 +75,12 @@ type Server struct {
 	pushKey *push.Key
 	// pushClient never follows a redirect: the address it posts to has been checked
 	pushClient *http.Client
+	actions    *http.Client // calls the addresses rules switch on
+	engine     *engine
+	stats      *stats
+	photos     *photos
+	composeMu  sync.Mutex
+	pushSlots  chan struct{} // notifications being sent at once
 	now        func() time.Time
 
 	login    *failLimiter // wrong passwords and tokens, per address
@@ -126,6 +135,8 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.pushClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	s.actions, s.pushSlots = s.actionClient(), make(chan struct{}, 8)
+	s.engine, s.stats, s.photos = newEngine(), openStats(cfg.DataDir), openPhotos(cfg.DataDir)
 	s.login = newFailLimiter(s.clock)
 	s.nameFail = newFailLimiter(s.clock)
 	s.nameFail.free, s.nameFail.max = 10, 5*time.Minute
@@ -145,6 +156,9 @@ func New(cfg Config) (*Server, error) {
 	}()
 	alerts, _ := s.Bus.Subscribe()
 	go s.deliverPushes(alerts)
+	seen, _ := s.Bus.Subscribe()
+	go s.follow(seen)
+	s.recomposeAll() // what each phone should run, also after an upgrade
 	return s, nil
 }
 

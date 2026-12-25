@@ -48,6 +48,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/tokens", s.guard("owner", s.newToken))
 	mux.Handle("DELETE /api/tokens/{id}", s.guard("owner", s.deleteToken))
 
+	s.alertRoutes(mux)
 	mux.Handle("GET /api/audit", s.guard("owner", s.auditLog))
 	mux.Handle("POST /api/qr", s.guard("owner", s.qr))
 	mux.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { writeErr(w, http.StatusNotFound, "not found") }))
@@ -197,6 +198,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.kickDevice(d.ID) // a new link for this camera: the phone that had it before stops
+	s.recompose(d.ID, false)
 	s.audit.Log("phone:"+d.Name, ip, "device_enrolled", d.Name)
 	writeJSON(w, http.StatusOK, map[string]string{"id": d.ID, "secret": secret, "name": d.Name})
 }
@@ -223,6 +225,11 @@ type deviceView struct {
 	Charging   *bool  `json:"charging,omitempty"`
 	// PausedUntil: the owner asked for no alerts about this camera before then (ms).
 	PausedUntil int64 `json:"paused_until,omitempty"`
+	// Chosen is what the owner picked; Areas what was drawn on the phone; Strict how often "that was wrong".
+	Chosen []protocol.Check `json:"chosen"`
+	Areas  []protocol.Check `json:"areas"`
+	Strict map[string]int   `json:"strict,omitempty"`
+	Photos bool             `json:"photos,omitempty"`
 }
 
 func (s *Server) deviceViews() []deviceView {
@@ -230,7 +237,13 @@ func (s *Server) deviceViews() []deviceView {
 	now := s.now()
 	out := []deviceView{}
 	for _, d := range s.Store.Devices() {
-		v := deviceView{ID: d.ID, Name: d.Name, Rev: d.Rev, Created: d.Created, Checks: d.Checks, Watched: d.Watched}
+		v := deviceView{ID: d.ID, Name: d.Name, Rev: d.Rev, Created: d.Created, Checks: d.Sent, Watched: d.Watched, Chosen: d.Checks, Areas: d.Areas, Strict: d.Strict, Photos: d.Photos}
+		if v.Chosen == nil {
+			v.Chosen = []protocol.Check{}
+		}
+		if v.Areas == nil {
+			v.Areas = []protocol.Check{}
+		}
 		if d.MutedUntil > now.UnixMilli() {
 			v.PausedUntil = d.MutedUntil
 		}
@@ -388,7 +401,9 @@ func (s *Server) setChecks(w http.ResponseWriter, r *http.Request, c who) {
 		storeErr(w, err)
 		return
 	}
-	s.pushChecks(d)
+	if n := s.recompose(d.ID, true); n != nil {
+		d = n
+	}
 	s.audit.Log(c.user.Name, s.ip(r), "device_checks", d.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "rev": d.Rev})
 }

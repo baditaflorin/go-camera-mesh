@@ -119,7 +119,10 @@ func (s *Server) wsDevice(w http.ResponseWriter, r *http.Request) {
 		_ = c.Close(closeBadAuth, "revoked")
 		return
 	}
-	if err := conn.send(ctx, map[string]any{"t": "ok", "name": dev.Name, "rev": dev.Rev, "checks": checksOrEmpty(dev.Checks)}); err != nil {
+	if n := s.recompose(dev.ID, false); n != nil {
+		dev = n
+	}
+	if err := conn.send(ctx, assignment("ok", dev)); err != nil {
 		return
 	}
 
@@ -149,21 +152,42 @@ func (s *Server) wsDevice(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// 3. states in
-	var bk, evk bucket // frames per second, and events per second this phone may cause
+	var bk, evk, ak bucket // frames per second, events per second, and drawn areas this phone may send
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
 			return
 		}
 		var f struct {
-			T   string          `json:"t"`
-			Cam json.RawMessage `json:"cam"`
+			T      string           `json:"t"`
+			Cam    json.RawMessage  `json:"cam"`
+			Checks []protocol.Check `json:"checks"` // areas
+			ID     string           `json:"id"`     // photo
+			JPEG   string           `json:"jpeg"`
 		}
 		if json.Unmarshal(data, &f) != nil {
 			_ = c.Close(websocket.StatusUnsupportedData, "bad frame")
 			return
 		}
-		if f.T != "state" {
+		switch f.T {
+		case "areas": // zones and lines drawn on the phone: kept, so that rules and reconnects know them
+			if !ak.allow(s.now(), 1, 8) {
+				continue
+			}
+			if d, err := s.Store.SetAreas(conn.id, f.Checks); err != nil {
+				s.log.Warn("a phone sent areas that cannot be kept", "camera", conn.name.Load(), "err", err)
+			} else {
+				s.audit.Log("phone:"+d.Name, ip, "device_areas", d.Name)
+				s.recompose(conn.id, false)
+			}
+			continue
+		case "photo": // only one that was just asked of this phone is accepted
+			if err := s.photos.save(conn.id, f.ID, f.JPEG, s.now()); err != nil {
+				s.log.Warn("a photo was not kept", "camera", conn.name.Load(), "err", err)
+			}
+			continue
+		case "state":
+		default:
 			continue
 		}
 		if !bk.allow(s.now(), stateRate, stateBurst) {
@@ -266,15 +290,6 @@ func (s *Server) conn(id string) *devConn {
 	return s.devs[id]
 }
 
-// pushChecks sends new checks to a connected phone.
-func (s *Server) pushChecks(d *store.Device) {
-	if c := s.conn(d.ID); c != nil {
-		go func() {
-			_ = c.send(context.Background(), map[string]any{"t": "assign", "rev": d.Rev, "checks": checksOrEmpty(d.Checks)})
-		}()
-	}
-}
-
 // kickDevice tells a revoked phone and closes its socket.
 func (s *Server) kickDevice(id string) {
 	if c := s.conn(id); c != nil {
@@ -295,7 +310,7 @@ func (s *Server) renameConnected(d *store.Device) {
 	}
 	c.name.Store(d.Name)
 	s.Hub.Rename(c.clientID, d.Name)
-	msg := map[string]any{"t": "assign", "name": d.Name, "rev": d.Rev, "checks": checksOrEmpty(d.Checks)}
+	msg := assignment("assign", d)
 	go func() { _ = c.send(context.Background(), msg) }()
 }
 

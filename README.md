@@ -5,7 +5,7 @@
 The Go side of the camera mesh. It is a **headless peer** in a `mesh-common` (y-webrtc)
 room: camera nodes (phones, tablets, laptops running the `mesh-camera-node` page) join by
 link, detect things in the browser, and report edge events. This program mints the join
-links and receives the events. No server is in the data path; video never leaves the device.
+links and receives the events. No server is in the data path; video never leaves the device. (The web service, `camhub serve`, can send one still photo with an alert, only when an alert asks for it.)
 
 **First time? Follow [QUICKSTART.md](QUICKSTART.md)**: install, then test with your laptop and phone.
 
