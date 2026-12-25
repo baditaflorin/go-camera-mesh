@@ -187,7 +187,7 @@ func (s *Server) pushTest(w http.ResponseWriter, r *http.Request, c who) {
 		writeErr(w, http.StatusNotFound, "notifications are not on for this device")
 		return
 	}
-	n := notification{Title: "Notifications work", Body: "camhub will tell you here when a camera stops watching.", Tag: "test", Alert: true, URL: "/cameras"}
+	n := notification{Title: "Notifications work", Body: "camhub will tell you here when an alert fires or a camera stops watching.", Tag: "test", Alert: true, URL: "/cameras"}
 	if err := s.sendPush(r.Context(), p, n); err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return

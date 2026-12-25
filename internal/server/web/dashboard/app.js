@@ -334,11 +334,11 @@ function notifyCard(offer) {
     if (!sub) {
       return offer
         ? say("Get a message when a camera stops", "This device can tell you the moment a camera stops watching, or an alert fires.", button("Turn on notifications", turnOnPush, "", "primary"), later())
-        : say(name, "This device is not told when a camera stops watching.", button("Turn on notifications", turnOnPush, "", "primary"));
+        : say(name, "This device is not told when a camera stops watching, or an alert fires.", button("Turn on notifications", turnOnPush, "", "primary"));
     }
     await tellServer(sub); // in case the server forgot it
     if (quiet) return;
-    say(name, "This device is told when a camera stops watching.",
+    say(name, "This device is told when a camera stops watching, or an alert fires.",
       button("Send a test", () => api("POST", "/api/push/test", { endpoint: sub.endpoint }), "Test sent. It should appear within a few seconds."),
       button("Turn off", turnOffPush));
   };

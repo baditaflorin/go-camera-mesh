@@ -887,7 +887,7 @@ async function serve(browser) {
     await owner.reload();
     check(S, "the first screen offers notifications, and can be put off", (await shows(owner, "Get a message when a camera stops")) && (await owner.getByRole("button", { name: "Not now" }).count()) === 1);
     await owner.getByRole("button", { name: "Turn on notifications" }).click();
-    check(S, "one tap turns notifications on", await shows(owner, "This device is told when a camera stops watching."));
+    check(S, "one tap turns notifications on", await shows(owner, "This device is told when a camera stops watching"));
     const serverKey = (await apiIn(owner, "GET", "/api/push")).json?.key;
     const usedKey = await owner.evaluate(() => localStorage.getItem("e2e-sub"));
     check(S, "  ... subscribing with this server's key", !!serverKey && Buffer.from(usedKey ?? "", "base64").toString("base64url") === serverKey);
@@ -898,7 +898,7 @@ async function serve(browser) {
     await owner.screenshot({ path: path.join(OUT, "server-notify.png") });
     await owner.getByRole("tab", { name: "Settings" }).click();
     await owner.reload();
-    check(S, "notifications stay on after a reload", await shows(owner, "This device is told when a camera stops watching."));
+    check(S, "notifications stay on after a reload", await shows(owner, "This device is told when a camera stops watching"));
     await owner.getByRole("tab", { name: "Cameras" }).click();
 
     // the camera goes away: after the grace period the server says so; when it returns, it says that too
@@ -940,7 +940,7 @@ async function serve(browser) {
     check(S, "History lists both", (await shows(owner, "Stopped watching: the phone is offline")) && (await shows(owner, "Watching again")));
     await owner.getByRole("tab", { name: "Settings" }).click();
     await owner.getByRole("button", { name: "Turn off" }).click();
-    const off = await shows(owner, "This device is not told when a camera stops watching.");
+    const off = await shows(owner, "This device is not told when a camera stops watching");
     const gone = await apiIn(owner, "POST", "/api/push/test", { endpoint: pushService.sub.endpoint });
     check(S, "Turn off stops them, here and on the server", off && gone.status === 404, `${gone.status}`);
 
@@ -1035,7 +1035,7 @@ async function serve(browser) {
     // logging out stops this device's notifications
     await owner.goto(srv.base + "/settings");
     await owner.getByRole("button", { name: "Turn on notifications" }).click();
-    const on = await shows(owner, "This device is told when a camera stops watching.");
+    const on = await shows(owner, "This device is told when a camera stops watching");
     await owner.getByRole("button", { name: "Log out" }).click();
     await owner.fill("#name", "owner1");
     await owner.fill("#password", PW);
