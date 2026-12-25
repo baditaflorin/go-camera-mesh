@@ -39,8 +39,8 @@ job() {
   while :; do
     RC=0
     (cd "$dir" && fleet-job submit --json --wait --logs 400 "$@") >"$out" || RC=$?
-    # 242: every build host is busy and nothing ran anywhere: wait for room, do not force it
-    [ "$RC" = 242 ] && [ "$tries" -lt "${E2E_BUSY_RETRIES:-30}" ] || break
+    # 242 (and 241): every build host is busy and nothing ran anywhere: wait for room, do not force it
+    { [ "$RC" = 242 ] || [ "$RC" = 241 ]; } && [ "$tries" -lt "${E2E_BUSY_RETRIES:-30}" ] || break
     tries=$((tries + 1)); sleep 60
   done
   JOB="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.stderr.write(d.get("log_tail","")); print(d.get("id",""))' "$out")"

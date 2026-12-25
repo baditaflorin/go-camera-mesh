@@ -17,7 +17,7 @@ import (
 )
 
 // Notifications: a person turns them on in the dashboard, their browser gives us an address at its
-// maker's push service, and camera_lost / camera_back are sent there, encrypted for that browser only.
+// maker's push service, and camera_lost / camera_back / battery_low are sent there, encrypted for that browser only.
 
 const pushTTL = 6 * time.Hour // a phone that was off still hears about it for this long
 
@@ -69,6 +69,9 @@ func notificationFor(e hub.Envelope) (notification, bool) {
 		}
 	case hub.TypeCameraBack:
 		n.Title = e.Device + " is watching again"
+	case hub.TypeBatteryLow:
+		n.Tag, n.Alert = "battery:"+e.Device, true
+		n.Title, n.Body = e.Device+" is running out of battery", e.Detail+" left and not charging. Plug the phone in."
 	default:
 		return n, false
 	}

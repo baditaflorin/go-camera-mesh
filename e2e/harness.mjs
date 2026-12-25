@@ -518,7 +518,12 @@ async function waitFor(fn, ms, what) {
 }
 
 // Every dashboard view has its own address. [tab label, path, heading]
-const VIEWS = [["Events", "/events", "Events"], ["People", "/people", "People"], ["API tokens", "/tokens", "API tokens"], ["Activity log", "/activity", "Activity log"], ["Cameras", "/cameras", "Cameras"]];
+const VIEWS = [["History", "/events", "History"], ["Settings", "/people", "People"], ["Settings", "/tokens", "Other programs"], ["Settings", "/activity", "Activity log"], ["Settings", "/settings", "Settings"], ["Cameras", "/cameras", "Cameras"]];
+// how a person gets to each view: a tab, then maybe a row in Settings
+async function openView(page, label, p, heading) {
+  await page.getByRole("tab", { name: label, exact: true }).click({ timeout: 5_000 });
+  if (label === "Settings" && p !== "/settings") await page.locator(`a.item[href="${p}"]`).click({ timeout: 5_000 });
+}
 
 // What a view looks like once loaded: its heading, the selected tab, the address, and no error text.
 async function viewState(page, label, heading) {
@@ -555,12 +560,12 @@ async function serve(browser) {
     await owner.fill("#name", "owner1");
     await owner.fill("#password", PW);
     await owner.getByRole("button", { name: "Create the owner account" }).click();
-    check(S, "owner account is created and the dashboard opens", !!(await owner.getByRole("heading", { name: "Cameras" }).waitFor({ timeout: 10_000 }).then(() => true, () => false)));
+    check(S, "owner account is created and the dashboard opens", !!(await owner.getByRole("heading", { name: "Cameras", exact: true }).waitFor({ timeout: 10_000 }).then(() => true, () => false)));
     check(S, "the setup link works only once", (await fetch(`${srv.base}/api/setup`, { method: "POST", headers: { "X-CamHub": "1", "Content-Type": "application/json" }, body: JSON.stringify({ token: srv.setupLink.split("#")[1], name: "intruder", password: PW }) })).status === 403);
 
     // a brand-new server has nothing to list: every view must still open (this is where null lists break pages)
     for (const [label, p, heading] of VIEWS) {
-      await owner.getByRole("tab", { name: label, exact: true }).click({ timeout: 5_000 });
+      await openView(owner, label, p, heading);
       const v = await viewState(owner, label, heading);
       check(S, `fresh server: the ${label} view opens from its tab`, v.ok && new URL(owner.url()).pathname === p, v.detail);
     }
@@ -573,12 +578,12 @@ async function serve(browser) {
       check(S, `deep link ${p} opens ${label}, also after a reload`, v.ok && again.ok && new URL(owner.url()).pathname === p, `${v.detail} | ${again.detail}`);
     }
     await owner.goto(srv.base + "/");
-    await owner.getByRole("tab", { name: "Events", exact: true }).click();
-    await owner.getByRole("tab", { name: "People", exact: true }).click();
+    await openView(owner, "History", "/events", "History");
+    await openView(owner, "Settings", "/settings", "Settings");
     await owner.goBack();
-    const back = await viewState(owner, "Events", "Events");
+    const back = await viewState(owner, "History", "History");
     await owner.goForward();
-    const fwd = await viewState(owner, "People", "People");
+    const fwd = await viewState(owner, "Settings", "Settings");
     check(S, "the browser's back and forward buttons move between views", back.ok && fwd.ok, `${back.detail} | ${fwd.detail}`);
     const actx = await browser.newContext();
     open.push(actx);
@@ -587,7 +592,7 @@ async function serve(browser) {
     await anonPage.fill("#name", "owner1");
     await anonPage.fill("#password", PW);
     await anonPage.getByRole("button", { name: "Log in" }).click();
-    const after = await viewState(anonPage, "Events", "Events");
+    const after = await viewState(anonPage, "History", "History");
     check(S, "a deep link asks for the login, then opens that view", after.ok && new URL(anonPage.url()).pathname === "/events", after.detail);
     check(S, "an unknown address is a 404", (await fetch(`${srv.base}/nope`)).status === 404);
     await owner.goto(srv.base + "/");
@@ -599,16 +604,30 @@ async function serve(browser) {
     const csp = pageRes.headers.get("content-security-policy") ?? "";
     check(S, "the page is served with a strict CSP and nosniff", /default-src 'none'/.test(csp) && /wasm-unsafe-eval/.test(csp) && pageRes.headers.get("x-content-type-options") === "nosniff", csp);
 
-    // add a phone from the dashboard, open its link on a "phone" with the fake camera
-    await owner.fill("#pname", "kitchen");
-    await owner.getByRole("button", { name: "Make a link" }).click();
-    const link = await owner.locator(".link").first().innerText({ timeout: 10_000 });
+    // add a camera from the dashboard, open its link on a "phone" with the fake camera
+    const shows = (page, text, ms = 15_000) => page.getByText(text).first().waitFor({ timeout: ms }).then(() => true, () => false);
+    const makeCode = async (name) => {
+      await owner.goto(srv.base + "/cameras");
+      await owner.getByRole("link", { name: "Add a camera" }).click();
+      await owner.fill("#pname", name);
+      await owner.getByRole("button", { name: "Show the code" }).click();
+      await owner.getByText("Show the link").click({ timeout: 10_000 });
+      return owner.locator(".link").first().innerText({ timeout: 10_000 });
+    };
+    await owner.goto(srv.base + "/cameras");
+    check(S, "with no camera the first screen says so and offers one thing", (await shows(owner, "No cameras yet")) && (await owner.getByRole("link", { name: "Add a camera" }).count()) === 1);
+    await owner.screenshot({ path: path.join(OUT, "server-empty.png") });
+    const link = await makeCode("kitchen");
+    check(S, "  ... and waits for the phone", await shows(owner, "Waiting for the phone…"));
     check(S, "the dashboard makes a one-time phone link", /\/mesh-camera-node\/#enroll=/.test(link), link);
     const phone = await newPage(browser, link, { label: S, routePhoto: true });
     open.push(phone.ctx);
     check(S, "enroll token is removed from the phone's address bar", !phone.page.url().includes("enroll="), phone.page.url());
     const online = await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "kitchen" && d.online), 20_000);
     check(S, "the phone enrolls and connects over the WebSocket", !!online);
+    check(S, "the dashboard says the phone connected and what to tap", (await shows(owner, "Phone connected.")) && (await shows(owner, /tap “Start camera”/)));
+    await owner.screenshot({ path: path.join(OUT, "server-pairing.png") });
+    await phone.page.screenshot({ path: path.join(OUT, "phone-start.png") });
     await phone.page.getByText("Start camera", { exact: false }).first().click({ timeout: 10_000 });
     const running = await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "kitchen" && d.status === "running"), 90_000);
     if (!running) {
@@ -623,18 +642,35 @@ async function serve(browser) {
     await scene(phone, { mode: "person", x: 0.7 });
     const present = await waitFor(async () => (await apiIn(owner, "GET", "/api/events?limit=200")).json?.events?.find((e) => e.type === "event" && e.event?.type === "person_presence" && e.event?.state === "present" && e.device === "kitchen"), 40_000);
     check(S, "a person in view: person_presence PRESENT reaches the server history", !!present);
-    await owner.getByRole("tab", { name: "Events" }).click();
-    check(S, "the dashboard lists the event", !!(await owner.getByText("person_presence present").first().waitFor({ timeout: 10_000 }).then(() => true, () => false)));
+    check(S, "  ... and then that it is watching, with a way out", (await shows(owner, "kitchen is watching.")) && (await owner.getByRole("link", { name: "Done" }).isVisible()));
+    check(S, "the phone says Watching and what it can see", (await shows(phone.page, /^Watching$/)) && (await shows(phone.page, "I can see someone", 30_000)));
+    await phone.page.screenshot({ path: path.join(OUT, "phone-watching.png") });
+    const roundTrip = async () => { const t = Date.now(); await phone.page.evaluate(() => 1); return Date.now() - t; };
+    const busyBefore = await roundTrip();
+    const t1 = Date.now();
+    await phone.page.getByRole("button", { name: "Darken the screen" }).click({ noWaitAfter: true, timeout: 90_000 });
+    const dark = await shows(phone.page, "Tap to light up the screen", 60_000);
+    const darkenTook = Date.now() - t1;
+    await phone.page.waitForTimeout(15_000);
+    const busyDark = await roundTrip();
+    const kit = (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "kitchen");
+    const timing = `darkened in ${darkenTook} ms; page answers in ${busyBefore} ms before, ${busyDark} ms dark; last report ${Date.now() - kit?.last_seen} ms ago`;
+    check(S, "the screen can be darkened while it goes on watching", dark && kit?.watching === true && Date.now() - kit.last_seen < 20_000, timing);
+    console.log(timing);
+    await phone.page.getByText("Tap to light up the screen").click({ noWaitAfter: true, timeout: 90_000 });
+    check(S, "  ... and a tap brings it back", !!(await waitFor(async () => (await phone.page.getByText("Tap to light up the screen").count()) === 0, 60_000)));
+    await owner.getByRole("tab", { name: "History" }).click();
+    check(S, "the dashboard lists the event as a sentence", await shows(owner, "Someone appeared", 10_000));
+    await owner.screenshot({ path: path.join(OUT, "server-history.png") });
     await owner.getByRole("tab", { name: "Cameras" }).click();
 
     // ---- unattended: what a phone on a shelf has to survive ----
     const kitchen = async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "kitchen");
     const since = async (t, type) => (await apiIn(owner, "GET", "/api/events?limit=500")).json?.events?.find((e) => e.type === type && e.device === "kitchen" && e.t >= t);
-    const shows = (page, text, ms = 15_000) => page.getByText(text).first().waitFor({ timeout: ms }).then(() => true, () => false);
     const isRunning = async (ms) => !!(await waitFor(async () => (await kitchen())?.status === "running", ms));
 
     await phone.page.reload();
-    const resumed = await shows(phone.page, /^running$/, 90_000);
+    const resumed = await shows(phone.page, /^Watching$/, 90_000);
     check(S, "after a reload the camera starts again by itself", resumed && (await isRunning(10_000)));
 
     await phone.page.getByRole("button", { name: "Stop camera" }).click();
@@ -662,12 +698,34 @@ async function serve(browser) {
 
     const withBattery = await waitFor(async () => (await kitchen())?.battery !== undefined, 15_000);
     check(S, "the phone reports its battery", !!withBattery, JSON.stringify(await kitchen()));
-    check(S, "the dashboard says so in words", (await shows(owner, /Battery \d+%, (not )?charging/)) && (await shows(owner, "The camera is watching.")));
+    check(S, "the dashboard says first that all is well", await shows(owner, "The camera is watching."));
+    await owner.getByRole("link", { name: /kitchen/ }).click();
+    check(S, "a camera has its own screen, with its battery in words", (await shows(owner, /\d+%, (not )?charging/)) && /\/cameras\/[A-Za-z0-9_-]+$/.test(owner.url()), owner.url());
+    await owner.screenshot({ path: path.join(OUT, "server-camera.png") });
+
+    // change what it looks for, then its name, from the dashboard
+    await owner.getByText("Change this camera").click();
+    await owner.getByText("People and movement").click();
+    await owner.getByRole("button", { name: "Save this choice" }).click();
+    check(S, "what a camera looks for can be changed from here", (await shows(owner, "Saved. The phone has been told.")) && !!(await waitFor(async () => (await kitchen())?.checks?.some((c) => c.type === "motion"), 15_000)));
+    await owner.fill("#rename", "pantry");
+    await owner.getByRole("button", { name: "Save the name" }).click();
+    check(S, "a camera can be renamed, and the phone takes the new name", (await shows(owner, "Name saved.")) && (await shows(phone.page, /^pantry$/)) && !!(await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "pantry" && d.watching), 30_000)));
+    await owner.fill("#rename", "kitchen");
+    await owner.getByRole("button", { name: "Save the name" }).click();
+    check(S, "  ... and back again", !!(await waitFor(async () => (await kitchen())?.watching, 30_000)));
+
+    // alerts can be paused while the phone is being moved
+    await owner.getByRole("button", { name: "Pause alerts for 1 hour" }).click();
+    check(S, "alerts can be paused for an hour", !!(await waitFor(async () => (await kitchen())?.paused_until > Date.now() + 3_500_000, 10_000)));
+    await owner.getByRole("button", { name: "Turn alerts back on" }).click();
+    check(S, "  ... and turned back on", !!(await waitFor(async () => (await kitchen())?.paused_until === undefined, 10_000)));
+    await owner.goto(srv.base + "/cameras");
 
     // ---- notifications ----
     await owner.reload();
-    check(S, "the dashboard says this device is not told, and offers it", (await shows(owner, "This device is not told when a camera stops watching.")) && (await owner.getByRole("button", { name: "Notify this device" }).count()) === 1);
-    await owner.getByRole("button", { name: "Notify this device" }).click();
+    check(S, "the first screen offers notifications, and can be put off", (await shows(owner, "Get a message when a camera stops")) && (await owner.getByRole("button", { name: "Not now" }).count()) === 1);
+    await owner.getByRole("button", { name: "Turn on notifications" }).click();
     check(S, "one tap turns notifications on", await shows(owner, "This device is told when a camera stops watching."));
     const serverKey = (await apiIn(owner, "GET", "/api/push")).json?.key;
     const usedKey = await owner.evaluate(() => localStorage.getItem("e2e-sub"));
@@ -677,15 +735,17 @@ async function serve(browser) {
     check(S, "Send a test arrives, decrypts and is signed by the server", !!test && !test.error && test.signed && test.key === serverKey && test.claims.aud === `http://127.0.0.1:${PUSH_PORT}` && test.headers["content-encoding"] === "aes128gcm", JSON.stringify(test?.error ?? test?.claims));
     check(S, "  ... and the dashboard says it was sent", await shows(owner, /Test sent/));
     await owner.screenshot({ path: path.join(OUT, "server-notify.png") });
+    await owner.getByRole("tab", { name: "Settings" }).click();
     await owner.reload();
     check(S, "notifications stay on after a reload", await shows(owner, "This device is told when a camera stops watching."));
+    await owner.getByRole("tab", { name: "Cameras" }).click();
 
     // the camera goes away: after the grace period the server says so; when it returns, it says that too
     t0 = Date.now();
     await phone.page.close();
     const lost = await waitFor(() => since(t0, "camera_lost"), 30_000);
     check(S, "a camera that goes away raises camera_lost after the grace period", !!lost && lost.t - t0 >= 7_000 && lost.detail === "the phone is offline", JSON.stringify(lost));
-    check(S, "the dashboard says first that the camera is not watching", (await shows(owner, "The camera is not watching.")) && (await shows(owner, /Not watching since .*: the phone is offline/)));
+    check(S, "the dashboard says first that the camera is not watching", (await shows(owner, "The camera is not watching.")) && (await shows(owner, /Stopped .* · The phone is offline/)));
     await owner.screenshot({ path: path.join(OUT, "server-blind.png") });
     await owner.emulateMedia({ colorScheme: "dark" });
     await owner.setViewportSize({ width: 390, height: 844 });
@@ -713,9 +773,9 @@ async function serve(browser) {
     const dm = await fetch(`${srv.base}/app.webmanifest`);
     check(S, "the dashboard can be installed (manifest, icon, service worker)", dm.headers.get("content-type") === "application/manifest+json" && (await dm.json()).display === "standalone" && (await fetch(`${srv.base}/icon-192.png`)).ok && /javascript/.test((await fetch(`${srv.base}/sw.js`)).headers.get("content-type") ?? ""));
 
-    await owner.getByRole("tab", { name: "Events" }).click();
-    check(S, "the Events view lists both", (await shows(owner, "stopped watching: the phone is offline")) && (await shows(owner, "watching again")));
-    await owner.getByRole("tab", { name: "Cameras" }).click();
+    await owner.getByRole("tab", { name: "History" }).click();
+    check(S, "History lists both", (await shows(owner, "Stopped watching: the phone is offline")) && (await shows(owner, "Watching again")));
+    await owner.getByRole("tab", { name: "Settings" }).click();
     await owner.getByRole("button", { name: "Turn off" }).click();
     const off = await shows(owner, "This device is not told when a camera stops watching.");
     const gone = await apiIn(owner, "POST", "/api/push/test", { endpoint: pushService.sub.endpoint });
@@ -751,20 +811,32 @@ async function serve(browser) {
     const offline = await waitFor(async () => (await apiIn(owner, "GET", "/api/events?limit=200")).json?.events?.find((e) => e.type === "device_offline" && e.device === "kitchen" && e.t >= closedAt - 500), 12_000);
     check(S, "closing the phone reports device_offline within seconds", !!offline && Date.now() - closedAt < 12_000, `${Date.now() - closedAt} ms`);
 
-    // revoking a phone cuts it off
-    await owner.fill("#pname", "hall");
-    await owner.getByRole("button", { name: "Make a link" }).click();
-    await owner.locator(".link").nth(1).waitFor({ timeout: 10_000 }).catch(() => {});
-    const links = await owner.locator(".link").allInnerTexts();
-    const hallLink = links.find((l) => /#enroll=/.test(l) && l !== link);
+    // a new code moves a camera to another phone
+    const hallLink = await makeCode("hall");
     const phone2 = await newPage(browser, hallLink, { label: S, routePhoto: true });
     open.push(phone2.ctx);
-    check(S, "a second phone connects", !!(await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "hall" && d.online), 20_000)));
-    const hall = (await apiIn(owner, "GET", "/api/devices")).json.devices.find((d) => d.name === "hall");
-    const del = await apiIn(owner, "DELETE", `/api/devices/${hall.id}`);
-    check(S, "the owner removes the phone", del.status === 200);
-    check(S, "the removed phone is told and stops", !!(await phone2.page.getByText(/removed|invalid/i).first().waitFor({ timeout: 12_000 }).then(() => true, () => false)));
-    check(S, "the removed phone is not reconnected (no longer listed online)", !!(await waitFor(async () => !(await apiIn(owner, "GET", "/api/devices")).json?.devices?.some((d) => d.name === "hall"), 5_000)));
+    const hallNow = async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "hall");
+    check(S, "a second phone connects", !!(await waitFor(async () => (await hallNow())?.online, 20_000)));
+    const hallId = (await hallNow()).id;
+    await owner.goto(`${srv.base}/cameras/${hallId}`);
+    await owner.getByText("Change this camera").click();
+    await owner.getByRole("button", { name: "Show a new code" }).click();
+    await owner.getByText("Show the link").click({ timeout: 10_000 });
+    const moved = await owner.locator(".link").first().innerText({ timeout: 10_000 });
+    const phone3 = await newPage(browser, moved, { label: S, routePhoto: true });
+    open.push(phone3.ctx);
+    check(S, "a new code moves the camera to another phone", !!(await waitFor(async () => (await hallNow())?.online && (await hallNow())?.id === hallId, 20_000)));
+    const told = (page) => page.getByText(/disconnected from camhub/).first().waitFor({ timeout: 12_000 }).then(() => true, () => false);
+    check(S, "  ... and the old phone is told and stops", await told(phone2.page));
+
+    // removing asks first, then cuts the phone off
+    await owner.goto(`${srv.base}/cameras/${hallId}`);
+    await owner.getByText("Change this camera").click();
+    await owner.getByRole("button", { name: "Remove camera" }).click();
+    const asked = await shows(owner, "This cannot be undone.");
+    await owner.getByRole("button", { name: "Yes, remove it" }).click();
+    check(S, "the owner removes the camera after being asked", asked && !!(await waitFor(async () => !(await hallNow()), 10_000)));
+    check(S, "  ... and its phone is told and stops", await told(phone3.page));
 
     // a viewer: sees cameras, cannot change anything
     const inv = await apiIn(owner, "POST", "/api/user-invites", { role: "viewer" });
@@ -775,11 +847,12 @@ async function serve(browser) {
     await viewer.fill("#name", "viewer1");
     await viewer.fill("#password", PW);
     await viewer.getByRole("button", { name: "Create my account" }).click();
-    check(S, "an invited viewer can join and see the cameras", !!(await viewer.getByRole("heading", { name: "Cameras" }).waitFor({ timeout: 10_000 }).then(() => true, () => false)));
-    check(S, "the viewer has no admin tabs or add-phone form", (await viewer.getByRole("tab", { name: "People" }).count()) === 0 && (await viewer.locator("#pname").count()) === 0);
+    check(S, "an invited viewer can join and see the cameras", !!(await viewer.getByRole("heading", { name: "Cameras", exact: true }).waitFor({ timeout: 10_000 }).then(() => true, () => false)));
+    await viewer.getByRole("tab", { name: "Settings" }).click();
+    check(S, "the viewer has no admin rows and cannot add a camera", (await shows(viewer, "Signed in as viewer1.")) && (await viewer.locator('a.item[href="/people"]').count()) === 0 && (await viewer.locator('a[href="/cameras/add"]').count()) === 0);
     await viewer.goto(srv.base + "/events");
-    const vev = await viewState(viewer, "Events", "Events");
-    check(S, "the viewer can open the Events deep link", vev.ok, vev.detail);
+    const vev = await viewState(viewer, "History", "History");
+    check(S, "the viewer can open the History deep link", vev.ok, vev.detail);
     await viewer.goto(srv.base + "/people");
     const vpp = await viewState(viewer, "Cameras", "Cameras");
     check(S, "an owner-only address shows a viewer the cameras instead", vpp.ok && new URL(viewer.url()).pathname === "/cameras", vpp.detail);
@@ -797,13 +870,14 @@ async function serve(browser) {
     await owner.screenshot({ path: path.join(OUT, "server-dashboard.png") });
 
     // logging out stops this device's notifications
-    await owner.getByRole("button", { name: "Notify this device" }).click();
+    await owner.goto(srv.base + "/settings");
+    await owner.getByRole("button", { name: "Turn on notifications" }).click();
     const on = await shows(owner, "This device is told when a camera stops watching.");
     await owner.getByRole("button", { name: "Log out" }).click();
     await owner.fill("#name", "owner1");
     await owner.fill("#password", PW);
     await owner.getByRole("button", { name: "Log in" }).click();
-    await owner.getByRole("heading", { name: "Cameras" }).waitFor({ timeout: 10_000 });
+    await owner.getByRole("heading", { name: "Cameras", exact: true }).waitFor({ timeout: 10_000 });
     const left = await apiIn(owner, "POST", "/api/push/test", { endpoint: pushService.sub.endpoint });
     check(S, "logging out turns this device's notifications off", on && left.status === 404, `${on} ${left.status}`);
   } catch (e) {

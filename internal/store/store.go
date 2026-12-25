@@ -89,11 +89,13 @@ type Device struct {
 	Rev        int              `json:"rev"`
 	Created    time.Time        `json:"created"`
 	CreatedBy  string           `json:"created_by,omitempty"`
-	Watched    bool             `json:"watched,omitempty"` // it has watched at least once: going quiet is worth an alert
+	Watched    bool             `json:"watched,omitempty"`     // it has watched at least once: going quiet is worth an alert
+	MutedUntil int64            `json:"muted_until,omitempty"` // ms; no alerts about this camera before then
 }
 
 type invite struct {
 	Kind      string           `json:"kind"`
+	DeviceID  string           `json:"device_id,omitempty"` // a new link for a camera that exists
 	Name      string           `json:"name,omitempty"`
 	Role      Role             `json:"role,omitempty"`
 	Checks    []protocol.Check `json:"checks,omitempty"`
@@ -568,11 +570,14 @@ func (s *Store) Join(token, kind, name, password string) (*User, error) {
 func (s *Store) Enroll(token string) (*Device, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.d.Devices) >= MaxDevices {
-		return nil, "", ErrLimit
-	}
 	if !s.peekLocked(token, KindDevice) {
 		return nil, "", ErrNotFound
+	}
+	if s.d.Invites[Hash(token)].DeviceID != "" {
+		return s.relinkLocked(token)
+	}
+	if len(s.d.Devices) >= MaxDevices {
+		return nil, "", ErrLimit
 	}
 	// a name that is already taken must not spend the invite
 	for _, d := range s.d.Devices {
@@ -585,6 +590,74 @@ func (s *Store) Enroll(token string) (*Device, string, error) {
 	d := &Device{ID: newID(), Name: iv.Name, SecretHash: Hash(secret), Checks: iv.Checks, Rev: 1, Created: s.now().UTC(), CreatedBy: iv.CreatedBy}
 	s.d.Devices[d.ID] = d
 	return cloneDevice(d), secret, s.saveLocked()
+}
+
+// relinkLocked gives an existing camera a new secret: the phone holding the old one stops working.
+func (s *Store) relinkLocked(token string) (*Device, string, error) {
+	iv, _ := s.consumeLocked(token, KindDevice)
+	d, ok := s.d.Devices[iv.DeviceID]
+	if !ok { // removed since the link was made
+		return nil, "", ErrNotFound
+	}
+	secret := NewSecret()
+	// Watched starts over: the new phone is being set up, not lost.
+	d.SecretHash, d.Watched = Hash(secret), false
+	return cloneDevice(d), secret, s.saveLocked()
+}
+
+// NewRelink makes a one-time link that moves an existing camera to a phone (a new one, or the same one again).
+func (s *Store) NewRelink(id, createdBy string) (string, time.Time, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sweepLocked()
+	d, ok := s.d.Devices[id]
+	if !ok {
+		return "", time.Time{}, "", ErrNotFound
+	}
+	for h, iv := range s.d.Invites { // only the newest link for a camera works
+		if iv.DeviceID == id {
+			delete(s.d.Invites, h)
+		}
+	}
+	if len(s.d.Invites) >= MaxInvites {
+		return "", time.Time{}, "", ErrLimit
+	}
+	secret := NewSecret()
+	exp := s.now().Add(DeviceInviteTTL).UTC()
+	s.d.Invites[Hash(secret)] = &invite{Kind: KindDevice, DeviceID: id, Name: d.Name, Expires: exp, CreatedBy: createdBy}
+	return secret, exp, d.Name, s.saveLocked()
+}
+
+// RenameDevice gives a camera a new name; no two cameras share one.
+func (s *Store) RenameDevice(id, name string) (*Device, error) {
+	if !protocol.ValidName(name) {
+		return nil, fmt.Errorf("%w: a camera name is 1 to 32 letters, digits, space, '-' or '_'", ErrInvalid)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.d.Devices[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	for _, o := range s.d.Devices {
+		if o.ID != id && sameName(o.Name, name) {
+			return nil, ErrExists
+		}
+	}
+	d.Name = name
+	return cloneDevice(d), s.saveLocked()
+}
+
+// MuteDevice stops alerts about a camera until the given time (ms); 0 starts them again.
+func (s *Store) MuteDevice(id string, until int64) (*Device, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.d.Devices[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	d.MutedUntil = until
+	return cloneDevice(d), s.saveLocked()
 }
 
 func cloneDevice(d *Device) *Device {

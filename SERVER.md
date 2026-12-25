@@ -97,6 +97,8 @@ the device is `device_offline` (no 30-second wait). The server runs the same hub
 | `GET /api/stream` | any login or token | Server-Sent Events, the live feed (`event:` types as `camhub watch`) |
 | `POST /api/device-invites` | owner | `{name, checks[]}` → `{link, expires}` |
 | `PUT /api/devices/{id}/checks`, `DELETE /api/devices/{id}` | owner | change checks / revoke |
+| `PATCH /api/devices/{id}` | owner | `{name}` renames (the phone reconnects and is told), or `{pause_minutes}` (0 to 1440) pauses alerts |
+| `POST /api/devices/{id}/link` | owner | a new one-time link for this camera; opening it moves the camera to that phone, the old key stops working |
 | `GET/POST/DELETE /api/users`, `POST /api/user-invites` | owner | |
 | `GET/POST/DELETE /api/tokens` | owner | read-only API tokens, shown once, stored hashed |
 | `GET /api/audit?limit=` | owner | the activity log |
@@ -145,14 +147,19 @@ should be a conscious choice. Read-only API tokens let Home Assistant, n8n and s
   (default 1 minute) raises `camera_lost` with the reason in `detail`; `camera_back` follows when it watches again.
   Both are in the history and the live feed and go to `-webhook` (whatever `-only` says), not to `-exec`, and to
   the devices with notifications on.
+- **Low battery.** A phone at 20% or less that is not charging raises `battery_low` (`detail` is the level), once until
+  it has charged again. Only phones whose browser reports the battery.
+- **Pausing.** While an owner has paused a camera's alerts (`paused_until` in `/api/devices`), neither is raised; a
+  camera still not watching when the pause ends raises `camera_lost` then.
 - **Install.** The camera page has a web app manifest, so Android can add it to the home screen. An installed app may
   not share the browser's storage (iPhone): it then asks you to paste a phone link.
 - Keep the phone on a charger with the page in front: browsers stop the camera in the background.
 
 ## Notifications
 
-A person turns them on per device, on the Cameras page (**Notify this device**); the device is then told when a
-camera stops watching and when it watches again. No account or app besides the browser.
+A person turns them on per device: the Cameras screen offers it once, and Settings always has it (**Turn on
+notifications**). The device is then told when a camera stops watching, when it watches again, and when a camera
+phone's battery is running out. No account or app besides the browser.
 
 - **Android**, and desktop browsers: tap the button and allow. **iPhone / iPad** (16.4 or later): first add the
   dashboard to the Home Screen (Share, Add to Home Screen), open it from there, log in, then tap the button.
@@ -167,8 +174,9 @@ API: `GET /api/push` (the key), `POST /api/push/subscribe`, `/unsubscribe`, `/te
 
 ## Dashboard addresses
 
-Each view has its own address, so it can be bookmarked, shared, reloaded and reached with back and forward:
-`/cameras`, `/events`, `/people`, `/tokens`, `/activity` (`/` is the cameras). Without a login the address is kept
+Three places: **Cameras**, **History**, **Settings**. Each screen has its own address, so it can be bookmarked,
+shared, reloaded and reached with back and forward: `/cameras`, `/cameras/add`, `/cameras/{id}`, `/events` (History,
+`?camera=NAME` for one), `/settings`, `/people`, `/tokens`, `/activity` (`/` is the cameras). Without a login the address is kept
 and the view opens after signing in; an owner-only address shows a viewer the cameras.
 
 ## Behind your own nginx (or another reverse proxy)

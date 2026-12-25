@@ -284,6 +284,16 @@ func (s *Server) kickDevice(id string) {
 	}
 }
 
+// reconnectDevice closes a phone's socket so that it connects again and is told what changed.
+func (s *Server) reconnectDevice(id string) {
+	if c := s.conn(id); c != nil {
+		go func() {
+			_ = c.c.Close(websocket.StatusServiceRestart, "changed")
+			c.cancel()
+		}()
+	}
+}
+
 // closeDevices closes every phone socket (shutdown).
 func (s *Server) closeDevices() {
 	s.devMu.Lock()

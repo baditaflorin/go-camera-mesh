@@ -21,6 +21,7 @@ const (
 	TypeDeviceStatus  = "device_status"
 	TypeCameraLost    = "camera_lost" // camhub serve: a camera that was watching stopped (Detail says why)
 	TypeCameraBack    = "camera_back" // ... and watches again
+	TypeBatteryLow    = "battery_low" // camhub serve: a camera phone is running out and not charging (Detail: "15%")
 )
 
 // Envelope is what consumers (stdout, SSE, webhooks) receive.

@@ -35,6 +35,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 	mux.Handle("POST /api/device-invites", s.guard("owner", s.deviceInvite))
 	mux.Handle("PUT /api/devices/{id}/checks", s.guard("owner", s.setChecks))
+	mux.Handle("PATCH /api/devices/{id}", s.guard("owner", s.patchDevice))
+	mux.Handle("POST /api/devices/{id}/link", s.guard("owner", s.relinkDevice))
 	mux.Handle("DELETE /api/devices/{id}", s.guard("owner", s.revokeDevice))
 
 	mux.Handle("GET /api/users", s.guard("owner", s.users))
@@ -194,6 +196,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
+	s.kickDevice(d.ID) // a new link for this camera: the phone that had it before stops
 	s.audit.Log("phone:"+d.Name, ip, "device_enrolled", d.Name)
 	writeJSON(w, http.StatusOK, map[string]string{"id": d.ID, "secret": secret, "name": d.Name})
 }
@@ -218,6 +221,8 @@ type deviceView struct {
 	BlindSince int64  `json:"blind_since,omitempty"`
 	Battery    *int   `json:"battery,omitempty"`
 	Charging   *bool  `json:"charging,omitempty"`
+	// PausedUntil: the owner asked for no alerts about this camera before then (ms).
+	PausedUntil int64 `json:"paused_until,omitempty"`
 }
 
 func (s *Server) deviceViews() []deviceView {
@@ -226,6 +231,9 @@ func (s *Server) deviceViews() []deviceView {
 	out := []deviceView{}
 	for _, d := range s.Store.Devices() {
 		v := deviceView{ID: d.ID, Name: d.Name, Rev: d.Rev, Created: d.Created, Checks: d.Checks, Watched: d.Watched}
+		if d.MutedUntil > now.UnixMilli() {
+			v.PausedUntil = d.MutedUntil
+		}
 		if v.Checks == nil {
 			v.Checks = []protocol.Check{}
 		}
@@ -399,6 +407,71 @@ func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request, c who) {
 	s.kickDevice(id)
 	s.audit.Log(c.user.Name, s.ip(r), "device_revoked", d.Name)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+const maxPauseMinutes = 24 * 60
+
+// patchDevice renames a camera or pauses its alerts.
+func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request, c who) {
+	var in struct {
+		Name         *string `json:"name"`
+		PauseMinutes *int    `json:"pause_minutes"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if (in.Name == nil) == (in.PauseMinutes == nil) {
+		writeErr(w, http.StatusBadRequest, "give name or pause_minutes")
+		return
+	}
+	id := r.PathValue("id")
+	if in.PauseMinutes != nil {
+		m := *in.PauseMinutes
+		if m < 0 || m > maxPauseMinutes {
+			writeErr(w, http.StatusBadRequest, "pause_minutes is 0 to 1440")
+			return
+		}
+		var until int64
+		if m > 0 {
+			until = s.now().Add(time.Duration(m) * time.Minute).UnixMilli()
+		}
+		d, err := s.Store.MuteDevice(id, until)
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		action := "alerts_paused"
+		if m == 0 {
+			action = "alerts_resumed"
+		}
+		s.audit.Log(c.user.Name, s.ip(r), action, d.Name)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		return
+	}
+	old, ok := s.Store.Device(id)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	d, err := s.Store.RenameDevice(id, strings.TrimSpace(*in.Name))
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	s.reconnectDevice(id) // it learns its new name when it says hello again
+	s.audit.Log(c.user.Name, s.ip(r), "device_renamed", old.Name+" to "+d.Name)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// relinkDevice makes a new one-time link for a camera: for a replacement phone, or one that forgot.
+func (s *Server) relinkDevice(w http.ResponseWriter, r *http.Request, c who) {
+	tok, exp, name, err := s.Store.NewRelink(r.PathValue("id"), c.user.Name)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	s.audit.Log(c.user.Name, s.ip(r), "device_invite", name)
+	writeJSON(w, http.StatusOK, map[string]any{"link": s.baseURL(r) + PagePath + "#enroll=" + tok, "expires": exp})
 }
 
 // ---- people ----

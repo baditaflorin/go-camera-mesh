@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -89,7 +90,10 @@ func (s *Server) pageHandler() http.Handler {
 }
 
 // dashViews are the dashboard's deep links, one per view (app.js has the same list).
-var dashViews = map[string]bool{"/cameras": true, "/events": true, "/people": true, "/tokens": true, "/activity": true}
+var dashViews = map[string]bool{"/cameras": true, "/events": true, "/settings": true, "/people": true, "/tokens": true, "/activity": true}
+
+// cameraView is one camera's own address, or the one for adding a camera.
+var cameraView = regexp.MustCompile(`^/cameras/[A-Za-z0-9_-]{1,64}$`)
 
 // dashFiles are what the dashboard loads besides its page: script, style, and what a phone needs to install
 // it and show notifications.
@@ -104,7 +108,7 @@ func (s *Server) dashHandler() http.Handler {
 			return
 		}
 		switch p := r.URL.Path; {
-		case p == "/" || p == "/setup" || p == "/join" || dashViews[p]:
+		case p == "/" || p == "/setup" || p == "/join" || dashViews[p] || cameraView.MatchString(p):
 			serveFile(w, r, s.cfg.DashFS, "index.html")
 		case dashFiles[p]:
 			serveFile(w, r, s.cfg.DashFS, strings.TrimPrefix(r.URL.Path, "/"))

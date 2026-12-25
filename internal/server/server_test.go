@@ -936,7 +936,13 @@ func TestDashboardDeepLinks(t *testing.T) {
 	if n := strings.Count(string(js), `path: "/`); n != len(dashViews) {
 		t.Errorf("app.js has %d views, the server serves %d", n, len(dashViews))
 	}
-	for _, path := range []string{"/nope", "/events/x", "/api"} {
+	// each camera has its own address, and there is one for adding a camera
+	for _, path := range []string{"/cameras/add", "/cameras/aB3_-x"} {
+		if r := e.do("GET", path, nil, nil, nil); r.code != 200 || !strings.Contains(string(r.body), "app.js") {
+			t.Errorf("%s: %d %s", path, r.code, r.body)
+		}
+	}
+	for _, path := range []string{"/nope", "/events/x", "/cameras/a/b", "/cameras/x.js", "/api"} {
 		if r := e.do("GET", path, nil, nil, nil); r.code == 200 {
 			t.Errorf("%s should not serve the dashboard", path)
 		}

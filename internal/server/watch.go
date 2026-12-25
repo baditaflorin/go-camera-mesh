@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -17,15 +18,20 @@ import (
 const (
 	defaultAlertAfter = time.Minute
 	staleAfter        = 45 * time.Second // a phone says it is alive every 10 s
+	batteryLow        = 20               // percent, while not charging
+	batteryOK         = 30               // and back above this before it is worth saying again
 )
 
 type watcher struct {
 	mu    sync.Mutex
 	since map[string]time.Time // device id → not watching since
 	lost  map[string]bool      // camera_lost was sent
+	low   map[string]bool      // battery_low was sent
 }
 
-func newWatcher() *watcher { return &watcher{since: map[string]time.Time{}, lost: map[string]bool{}} }
+func newWatcher() *watcher {
+	return &watcher{since: map[string]time.Time{}, lost: map[string]bool{}, low: map[string]bool{}}
+}
 
 // blindReason says in plain words why a phone is not watching; "" means it is.
 func blindReason(info *hub.DeviceInfo, now time.Time) string {
@@ -73,7 +79,10 @@ func (s *Server) checkCameras(now time.Time) {
 	present := make(map[string]bool, len(devices))
 	for _, d := range devices {
 		present[d.ID] = true
-		reason := blindReason(live[strings.ToLower(d.Name)], now)
+		muted := d.MutedUntil > now.UnixMilli() // the owner paused alerts: say nothing new
+		info := live[strings.ToLower(d.Name)]
+		s.checkBattery(d, info, muted, now)
+		reason := blindReason(info, now)
 		if reason == "" {
 			if !d.Watched {
 				if err := s.Store.MarkWatched(d.ID); err != nil {
@@ -93,7 +102,7 @@ func (s *Server) checkCameras(now time.Time) {
 			s.watch.since[d.ID] = now
 		}
 		// a phone that never watched (paired a minute ago, say) is not "lost"
-		if d.Watched && !s.watch.lost[d.ID] && now.Sub(since) >= s.cfg.AlertAfter {
+		if d.Watched && !muted && !s.watch.lost[d.ID] && now.Sub(since) >= s.cfg.AlertAfter {
 			s.watch.lost[d.ID] = true
 			s.alert(hub.TypeCameraLost, d, reason, now)
 		}
@@ -103,6 +112,27 @@ func (s *Server) checkCameras(now time.Time) {
 			delete(s.watch.since, id)
 			delete(s.watch.lost, id)
 		}
+	}
+	for id := range s.watch.low {
+		if !present[id] {
+			delete(s.watch.low, id)
+		}
+	}
+}
+
+// checkBattery warns once when a camera phone is running out and nothing is charging it. A phone that does
+// not say (Safari has no battery API) is left alone. The caller holds s.watch.mu.
+func (s *Server) checkBattery(d store.Device, info *hub.DeviceInfo, muted bool, now time.Time) {
+	if info == nil || info.Health == nil || info.Health.Battery == nil || info.Health.Charging == nil {
+		return
+	}
+	level, charging := *info.Health.Battery, *info.Health.Charging
+	switch {
+	case charging || level >= batteryOK:
+		delete(s.watch.low, d.ID)
+	case level <= batteryLow && !muted && !s.watch.low[d.ID]:
+		s.watch.low[d.ID] = true
+		s.alert(hub.TypeBatteryLow, d, fmt.Sprintf("%d%%", level), now)
 	}
 }
 
