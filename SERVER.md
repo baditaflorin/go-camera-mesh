@@ -72,7 +72,7 @@ People are never self-registered: the owner makes a one-time link.
 | phone → server, first, within 5 s | `{"t":"hello","v":1,"id":"…","secret":"…"}` |
 | server → phone | `{"t":"ok","name":"kitchen","rev":3,"checks":[…]}` or the socket closes (code 4401) |
 | phone → server | `{"t":"state","cam":{…device state, PROTOCOL.md…}}` (as the page publishes it today) |
-| server → phone | `{"t":"assign","rev":4,"checks":[…]}` when the owner changes its checks |
+| server → phone | `{"t":"assign","rev":4,"checks":[…]}` when the owner changes its checks, with `"name"` when the owner renames it |
 | server → phone | `{"t":"revoked"}` then close (4401) |
 
 Close codes: 4401 the key is wrong or revoked (the phone must forget it and not reconnect); 4409 the same
@@ -97,7 +97,7 @@ the device is `device_offline` (no 30-second wait). The server runs the same hub
 | `GET /api/stream` | any login or token | Server-Sent Events, the live feed (`event:` types as `camhub watch`) |
 | `POST /api/device-invites` | owner | `{name, checks[]}` → `{link, expires}` |
 | `PUT /api/devices/{id}/checks`, `DELETE /api/devices/{id}` | owner | change checks / revoke |
-| `PATCH /api/devices/{id}` | owner | `{name}` renames (the phone reconnects and is told), or `{pause_minutes}` (0 to 1440) pauses alerts |
+| `PATCH /api/devices/{id}` | owner | `{name}` renames (a connected phone is told at once and stays connected), or `{pause_minutes}` (0 to 1440) pauses alerts |
 | `POST /api/devices/{id}/link` | owner | a new one-time link for this camera; opening it moves the camera to that phone, the old key stops working |
 | `GET/POST/DELETE /api/users`, `POST /api/user-invites` | owner | |
 | `GET/POST/DELETE /api/tokens` | owner | read-only API tokens, shown once, stored hashed |

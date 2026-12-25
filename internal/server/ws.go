@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -32,7 +33,7 @@ const (
 // devConn is one connected phone.
 type devConn struct {
 	id       string
-	name     string
+	name     atomic.Value // string: a rename changes it while the phone stays connected
 	clientID uint32
 	c        *websocket.Conn
 	cancel   context.CancelFunc
@@ -109,7 +110,8 @@ func (s *Server) wsDevice(w http.ResponseWriter, r *http.Request) {
 	s.donePending(ip)
 	s.devFail.refund("ip:" + ip)
 
-	conn := &devConn{id: dev.ID, name: dev.Name, clientID: s.nextCli.Add(1), c: c, cancel: cancel}
+	conn := &devConn{id: dev.ID, clientID: s.nextCli.Add(1), c: c, cancel: cancel}
+	conn.name.Store(dev.Name)
 	s.attach(conn)
 	defer s.detach(conn)
 	// removed between the key check and now (a removal looks for the connection, which was not registered yet)
@@ -167,7 +169,7 @@ func (s *Server) wsDevice(w http.ResponseWriter, r *http.Request) {
 		if !bk.allow(s.now(), stateRate, stateBurst) {
 			continue // too many: the next one carries the same news
 		}
-		st, ok := forceIdentity(f.Cam, conn.name)
+		st, ok := forceIdentity(f.Cam, conn.name.Load().(string))
 		if !ok {
 			continue
 		}
@@ -284,14 +286,17 @@ func (s *Server) kickDevice(id string) {
 	}
 }
 
-// reconnectDevice closes a phone's socket so that it connects again and is told what changed.
-func (s *Server) reconnectDevice(id string) {
-	if c := s.conn(id); c != nil {
-		go func() {
-			_ = c.c.Close(websocket.StatusServiceRestart, "changed")
-			c.cancel()
-		}()
+// renameConnected gives a connected phone its new name without dropping the line, so the camera
+// does not look offline for a moment.
+func (s *Server) renameConnected(d *store.Device) {
+	c := s.conn(d.ID)
+	if c == nil {
+		return // it is told in the answer to its next hello
 	}
+	c.name.Store(d.Name)
+	s.Hub.Rename(c.clientID, d.Name)
+	msg := map[string]any{"t": "assign", "name": d.Name, "rev": d.Rev, "checks": checksOrEmpty(d.Checks)}
+	go func() { _ = c.send(context.Background(), msg) }()
 }
 
 // closeDevices closes every phone socket (shutdown).

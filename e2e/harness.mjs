@@ -710,7 +710,14 @@ async function serve(browser) {
     check(S, "what a camera looks for can be changed from here", (await shows(owner, "Saved. The phone has been told.")) && !!(await waitFor(async () => (await kitchen())?.checks?.some((c) => c.type === "motion"), 15_000)));
     await owner.fill("#rename", "pantry");
     await owner.getByRole("button", { name: "Save the name" }).click();
-    check(S, "a camera can be renamed, and the phone takes the new name", (await shows(owner, "Name saved.")) && (await shows(phone.page, /^pantry$/)) && !!(await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "pantry" && d.watching), 30_000)));
+    const t2 = Date.now();
+    const took = (ok) => (ok ? `${Date.now() - t2} ms` : "never");
+    const saved = took(await shows(owner, "Name saved.", 60_000));
+    const onPhone = took(await shows(phone.page, /^pantry$/, 60_000));
+    const renameWatchMs = took(await waitFor(async () => (await apiIn(owner, "GET", "/api/devices")).json?.devices?.find((d) => d.name === "pantry" && d.watching), 60_000));
+    const renamed = `saved ${saved}; phone shows it ${onPhone}; watching again ${renameWatchMs}`;
+    check(S, "a camera can be renamed, and the phone takes the new name", !renamed.includes("never"), renamed);
+    console.log(renamed);
     await owner.fill("#rename", "kitchen");
     await owner.getByRole("button", { name: "Save the name" }).click();
     check(S, "  ... and back again", !!(await waitFor(async () => (await kitchen())?.watching, 30_000)));

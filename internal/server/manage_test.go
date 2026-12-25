@@ -36,6 +36,10 @@ func TestRenameCamera(t *testing.T) {
 	id, secret := e.phone(owner, "kitchen")
 	e.phone(owner, "hall")
 	c, _ := e.connect(id, secret)
+	wsSend(t, c, map[string]any{"t": "state", "cam": map[string]any{"status": "running", "seq": 1}})
+	eventually(t, "the camera is live", func() bool { return e.s.liveByName()["kitchen"] != nil })
+	events, stop := e.s.Bus.Subscribe()
+	defer stop()
 
 	if r := e.do("PATCH", "/api/devices/"+id, map[string]any{"name": "Baby room"}, viewer, nil); r.code != 403 {
 		t.Fatalf("a viewer renamed: %d", r.code)
@@ -51,12 +55,23 @@ func TestRenameCamera(t *testing.T) {
 	if r := e.do("PATCH", "/api/devices/"+id, map[string]any{"name": "Baby room"}, owner, nil); r.code != 200 {
 		t.Fatalf("rename: %d %s", r.code, r.body)
 	}
-	// the phone is disconnected, connects again and is told its new name
-	if _, err := wsRead(c); err == nil {
-		t.Fatal("the old socket stayed open")
+	// the phone is told on the line it has, and the camera never looks offline
+	msg, err := wsRead(c)
+	if err != nil || msg["t"] != "assign" || msg["name"] != "Baby room" {
+		t.Fatalf("after renaming: %v %v", msg, err)
 	}
-	_, ok := e.connect(id, secret)
-	if ok["name"] != "Baby room" {
+	if e.s.liveByName()["baby room"] == nil {
+		t.Fatal("not live under the new name")
+	}
+	wsSend(t, c, map[string]any{"t": "state", "cam": map[string]any{"status": "error", "seq": 2}})
+	eventually(t, "the next state uses the new name", func() bool { l := e.s.liveByName()["baby room"]; return l != nil && l.Status == "error" })
+	for len(events) > 0 {
+		if ev := <-events; ev.Type == hub.TypeDeviceOffline || ev.Device == "kitchen" {
+			t.Fatalf("a rename announced %s for %q", ev.Type, ev.Device)
+		}
+	}
+	// and a later connection is told the same
+	if _, ok := e.connect(id, secret); ok["name"] != "Baby room" {
 		t.Fatalf("name after reconnecting: %v", ok["name"])
 	}
 }

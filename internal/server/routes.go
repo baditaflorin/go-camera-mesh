@@ -458,7 +458,7 @@ func (s *Server) patchDevice(w http.ResponseWriter, r *http.Request, c who) {
 		storeErr(w, err)
 		return
 	}
-	s.reconnectDevice(id) // it learns its new name when it says hello again
+	s.renameConnected(d)
 	s.audit.Log(c.user.Name, s.ip(r), "device_renamed", old.Name+" to "+d.Name)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

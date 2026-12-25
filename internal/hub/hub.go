@@ -148,6 +148,15 @@ func (h *Hub) Handle(ch yproto.Change) []Envelope {
 	return out
 }
 
+// Rename changes what a connected device is called. It is the same camera: nothing is announced.
+func (h *Hub) Rename(clientID uint32, name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if d := h.devices[clientID]; d != nil {
+		d.info.Name = name
+	}
+}
+
 // Forget drops a device without announcing that it went offline (it was replaced by a newer connection).
 func (h *Hub) Forget(clientID uint32) {
 	h.mu.Lock()
