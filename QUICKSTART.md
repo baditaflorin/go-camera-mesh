@@ -210,8 +210,8 @@ The first start prints a one-time link, `https://cams.example.org/setup#...`. Op
 password (12 characters or more): you are the owner. Then:
 
 1. **Cameras**, **Add a camera**: say where it will be and what it should look for, press *Show the code*, point the phone's camera at it and tap *Start camera* on the phone. The screen shows when it is connected and watching. The code works once and expires after 15 minutes.
-2. **People** tab: *Invite a person* makes a one-time link for a viewer (or another owner).
-3. **API tokens** tab: read-only keys for Home Assistant, n8n or scripts (`/api/stream`, `/api/events`, `/api/devices`).
+2. **Settings**, **People**: *Make an invite link* gives a one-time link for a viewer (or another owner).
+3. **Settings**, **Other programs**: *Make a key* gives a read-only key for Home Assistant, n8n or scripts (`/api/stream`, `/api/events`, `/api/devices`).
 
 To keep it running: `deploy/camhub.service` (systemd) or the `Dockerfile` in this repository. Details, the security
 model and every route are in [SERVER.md](SERVER.md). Lost your password? Restart with `-owner-link` and open the link it prints.
